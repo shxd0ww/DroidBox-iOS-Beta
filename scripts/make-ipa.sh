@@ -4,6 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 command -v xcodegen >/dev/null || { echo "install xcodegen: brew install xcodegen"; exit 1; }
 mkdir -p build
+# project.yml references this as a folder resource; xcodegen and xcodebuild both fail when it is absent.
+mkdir -p Frameworks/QEMU/qemu-share
 xcodegen generate
 xcodebuild -project DroidBox.xcodeproj -scheme DroidBox -configuration Release -sdk iphoneos \
   -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee build/xcodebuild.log
