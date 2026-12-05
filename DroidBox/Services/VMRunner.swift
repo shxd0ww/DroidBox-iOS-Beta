@@ -24,6 +24,8 @@ final class VMRunner: ObservableObject {
     @Published var memoryWarningSeen = false
     @Published var lastError: String?
     @Published private(set) var displayStats = DisplayStats()
+    /// "running, RIP 0x…" — read from QEMU's monitor once, when the guest still has not drawn anything.
+    @Published private(set) var guestState: String?
 
     /// What QEMU says about its own display, so a blank screen comes with a reason instead of a guess.
     struct DisplayStats: Equatable {
@@ -52,6 +54,7 @@ final class VMRunner: ObservableObject {
     private var framePending = false
     private let pumpQueue = DispatchQueue(label: "droidbox.display-pump", qos: .userInteractive)
     private var pumpTimer: DispatchSourceTimer?
+    private var probedGuest = false
     /// Set by the Metal view; called on the main thread, coalesced to at most one pending call.
     var onFrame: (() -> Void)?
 
@@ -230,13 +233,38 @@ final class VMRunner: ObservableObject {
             var r: Int32 = 0, s: Int32 = 0, w: Int32 = 0, h: Int32 = 0
             let registered = db_display_stats(&r, &s, &w, &h) != 0
             let stats = DisplayStats(registered: registered, refreshes: Int(r), surfaces: Int(s), width: Int(w), height: Int(h))
-            DispatchQueue.main.async { if self.displayStats != stats { self.displayStats = stats } }
+            DispatchQueue.main.async {
+                if self.displayStats != stats { self.displayStats = stats }
+                self.probeGuestIfStuck(stats)
+            }
         }
         t.resume()
         pumpTimer = t
     }
 
     private func stopPump() { pumpTimer?.cancel(); pumpTimer = nil }
+
+    /// After 20 s without the guest programming a video mode, ask QEMU's monitor whether the CPU is actually
+    /// executing, and show the instruction pointer. That separates "nothing is running" from "running but silent".
+    private func probeGuestIfStuck(_ stats: DisplayStats) {
+        guard !probedGuest, stats.surfaces <= 1, let q = qmp,
+              Date().timeIntervalSince(startedAt) > 20 else { return }
+        probedGuest = true
+        q.send(["execute": "human-monitor-command", "arguments": ["command-line": "info status"]]) { [weak self] r in
+            let status = ((try? r.get()) as? String ?? "?").trimmingCharacters(in: .whitespacesAndNewlines)
+            q.send(["execute": "human-monitor-command", "arguments": ["command-line": "info registers"]]) { r2 in
+                let regs = (try? r2.get()) as? String ?? ""
+                let rip = regs.split(separator: "\n").first { $0.contains("RIP=") }
+                    .flatMap { line -> Substring? in
+                        guard let at = line.range(of: "RIP=") else { return nil }
+                        return line[at.upperBound...].split(separator: " ").first
+                    }
+                DispatchQueue.main.async {
+                    self?.guestState = "CPU \(status)" + (rip.map { ", RIP 0x\($0)" } ?? "")
+                }
+            }
+        }
+    }
 
     // MARK: callbacks from QEMU
     fileprivate func frameArrived() {

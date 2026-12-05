@@ -26,7 +26,9 @@ struct VMScreenView: View {
                 if runner.engine == .tci, runner.stage.isActive { banner("Running on the slow interpreter (no JIT).", .orange) }
                 if runner.memoryWarningSeen { banner("iOS sent a memory warning. Lower RAM or close other apps if the app gets killed.", .red) }
                 if runner.stage == .running, runner.displayStats.surfaces <= 1 {
-                    banner(runner.displayStats.verdict + " (\(runner.displayStats.refreshes) refreshes)", .yellow)
+                    banner(runner.displayStats.verdict
+                           + " (\(runner.displayStats.refreshes) refreshes)"
+                           + (runner.guestState.map { " · \($0)" } ?? ""), .yellow)
                 }
                 if let t = toast { banner(t, .blue) }
                 Spacer()
