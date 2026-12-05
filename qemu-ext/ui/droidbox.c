@@ -25,6 +25,7 @@
 #include "qapi/qapi-types-run-state.h"
 #include "ui/console.h"
 #include "ui/input.h"
+#include "hw/core/cpu.h"
 #include "system/system.h"
 #include "system/runstate.h"
 #include "system/replay.h"
@@ -162,6 +163,18 @@ static void db_refresh(DisplayChangeListener *dcl)
         fprintf(stderr, "droidbox: main loop alive, %d refreshes, console %dx%d, surface %s\n",
                 refreshes, qemu_console_get_width(con, 0), qemu_console_get_height(con, 0),
                 s ? "present" : "null");
+        /* Where is the guest CPU? Read straight from QEMU, so this works even when QMP never answers. The PC is only
+         * synced when the vCPU leaves translated code, so a value that never changes over many reports means the vCPU
+         * is stuck, and a value that moves means the guest is running (slowly, if the display is still blank). */
+        CPUState *vcpu = qemu_get_cpu(0);
+        if (!vcpu) {
+            fprintf(stderr, "droidbox: vcpu0 does not exist (runstate running=%d)\n", runstate_is_running());
+        } else {
+            CPUClass *cc = CPU_GET_CLASS(vcpu);
+            uint64_t pc = cc->get_pc ? (uint64_t)cc->get_pc(vcpu) : 0;
+            fprintf(stderr, "droidbox: vcpu0 created=%d stopped=%d halted=%u exc=%d pc=0x%" PRIx64 " vm_running=%d\n",
+                    vcpu->created, vcpu->stopped, vcpu->halted, vcpu->exception_index, pc, runstate_is_running());
+        }
         fflush(stderr);
     }
 }
