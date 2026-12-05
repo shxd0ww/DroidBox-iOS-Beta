@@ -20,6 +20,10 @@ enum MachineProfile: String, Codable, CaseIterable, Identifiable {
     var defaultRAMMB: Int { self == .aarch64Virt ? 2048 : 3072 }
     var defaultCores: Int { 4 }
     var defaultResolution: (width: Int, height: Int) { self == .aarch64Virt ? (720, 1280) : (1280, 720) }
+    /// virtio-gpu-pci is right for the ARM machine, whose UEFI firmware drives it. x86 has no firmware driver for
+    /// virtio-gpu, so SeaBIOS and ISOLINUX would have nothing to draw on; virtio-vga keeps the VGA path for them and
+    /// still offers virtio-gpu to the guest.
+    var defaultDisplay: DisplayDevice { self == .aarch64Virt ? .virtioGPU : .virtioVGA }
 }
 
 enum GuestArch: String, Codable { case arm64, x86_64
@@ -70,8 +74,8 @@ enum DisplayDevice: String, Codable, CaseIterable, Identifiable {
 
     var note: String {
         switch self {
-        case .virtioGPU: return "UTM's default and the fastest with a guest driver (virtio_gpu). No VGA text mode, so the firmware screen stays blank."
-        case .virtioVGA: return "VGA-compatible and virtio-gpu in one device. Use this if VirtIO GPU never draws anything."
+        case .virtioGPU: return "UTM's default on ARM. x86 firmware has no virtio-gpu driver, so on q35 the screen stays blank until Android loads virtio_gpu."
+        case .virtioVGA: return "VGA-compatible and virtio-gpu in one device, so firmware and installers draw immediately. Recommended on x86_64."
         case .stdVGA:    return "Bochs VGA. Slowest, but every firmware and installer can drive it."
         case .cirrusVGA: return "Legacy Cirrus. Only for installers that know nothing newer."
         case .qxlVGA:    return "Needs a SPICE client to be useful; here it behaves like a plain VGA."

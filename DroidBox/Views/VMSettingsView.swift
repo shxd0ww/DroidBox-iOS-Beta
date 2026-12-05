@@ -25,7 +25,9 @@ struct VMSettingsView: View {
                 })) { ForEach(resolutions, id: \.0) { Text($0.0).tag("\($0.1)x\($0.2)") } }
                 Text("Higher resolutions cost a lot of emulation time and memory.").font(.caption).foregroundColor(.secondary)
                 Picker("Device", selection: bind(\.display)) {
-                    ForEach(DisplayDevice.allCases) { Text($0.label).tag($0) }
+                    ForEach(DisplayDevice.allCases) { d in
+                        Text(d == config.profile.defaultDisplay ? "\(d.label) (recommended)" : d.label).tag(d)
+                    }
                 }
                 Text(config.display.note).font(.caption).foregroundColor(.secondary)
                 Text("Changing the device takes effect on the next boot.").font(.caption2).foregroundColor(.secondary)

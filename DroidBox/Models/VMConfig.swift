@@ -68,7 +68,7 @@ extension VMConfig {
         cmdline = try c.decodeIfPresent(String.self, forKey: .cmdline) ?? ""
         multiThreadedTCG = try c.decodeIfPresent(Bool.self, forKey: .multiThreadedTCG) ?? true
         audio = try c.decodeIfPresent(AudioMode.self, forKey: .audio) ?? .silent
-        display = try c.decodeIfPresent(DisplayDevice.self, forKey: .display) ?? .virtioGPU
+        display = try c.decodeIfPresent(DisplayDevice.self, forKey: .display) ?? profile.defaultDisplay
         snapshots = try c.decodeIfPresent([SnapshotInfo].self, forKey: .snapshots) ?? []
         created = try c.decodeIfPresent(Date.self, forKey: .created) ?? Date()
         lastRun = try c.decodeIfPresent(Date.self, forKey: .lastRun)

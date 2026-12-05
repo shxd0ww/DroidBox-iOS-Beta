@@ -226,6 +226,7 @@ final class ImportSession: ObservableObject {
         var cfg = VMConfig(name: name.isEmpty ? "Android VM" : name, profile: profile, ramMB: ramMB, cores: cores,
                            width: res.width, height: res.height, files: refs,
                            cmdline: Self.defaultCmdline(profile))
+        cfg.display = profile.defaultDisplay
         cfg.id = vmID
         cfg.compatibilityNotes = (self.report?.findings ?? []).filter { $0.severity != .info }.map { $0.title }
         return cfg
