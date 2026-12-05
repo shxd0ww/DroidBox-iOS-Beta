@@ -66,6 +66,14 @@ final class ROMDownloader: NSObject, ObservableObject {
         if phase.isActive { phase = .cancelled }
     }
 
+    /// Back to a clean slate, for a download that has been handed to the importer (the file no longer exists) or deleted.
+    func reset() {
+        task?.cancel(); task = nil
+        session?.invalidateAndCancel(); session = nil
+        receivedBytes = 0; expectedBytes = 0; progress = nil; bytesPerSecond = 0
+        phase = .idle
+    }
+
     private func publish(_ block: @escaping () -> Void) { DispatchQueue.main.async(execute: block) }
 
     private func fail(_ message: String) {

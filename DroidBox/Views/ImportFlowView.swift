@@ -10,12 +10,14 @@ struct ImportFlowView: View {
     @State private var didPreload = false
     private let preloaded: URL?
     private let recommendedRAMMB: Int?
+    private let onCreated: ((UUID) -> Void)?
 
     /// `preloaded` is a file DroidBox already owns (a catalog download); it skips the picker and goes straight to review.
-    init(preloaded: URL? = nil, recommendedRAMMB: Int? = nil) {
+    init(preloaded: URL? = nil, recommendedRAMMB: Int? = nil, onCreated: ((UUID) -> Void)? = nil) {
         _session = StateObject(wrappedValue: ImportSession())
         self.preloaded = preloaded
         self.recommendedRAMMB = recommendedRAMMB
+        self.onCreated = onCreated
     }
 
     var body: some View {
@@ -141,7 +143,13 @@ struct ImportFlowView: View {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let cfg = try session.buildConfig { text, p in DispatchQueue.main.async { building = (text, p) } }
-                DispatchQueue.main.async { try? library.save(cfg); building = nil; pm.wrappedValue.dismiss() }
+                DispatchQueue.main.async {
+                    do { try library.save(cfg) }
+                    catch { building = nil; buildError = "The VM could not be saved: \(error.localizedDescription)"; return }
+                    building = nil
+                    onCreated?(cfg.id)
+                    pm.wrappedValue.dismiss()
+                }
             } catch { DispatchQueue.main.async { building = nil; buildError = error.localizedDescription } }
         }
     }

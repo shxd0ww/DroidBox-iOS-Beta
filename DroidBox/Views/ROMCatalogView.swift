@@ -1,5 +1,21 @@
 import SwiftUI
 
+/// Owns the "create a VM from this download" sheet. It sits on the catalog root rather than on a List row: a row can be
+/// re-created or scrolled out of view while the sheet is up, and SwiftUI then tears the presentation down mid-import.
+final class CatalogImportCoordinator: ObservableObject {
+    struct Request: Identifiable {
+        let id = UUID()
+        let url: URL
+        let ramMB: Int
+    }
+
+    @Published var request: Request?
+    @Published private(set) var createdFrom: URL?
+
+    func create(from url: URL, ramMB: Int) { createdFrom = nil; request = Request(url: url, ramMB: ramMB) }
+    func markCreated(from url: URL) { createdFrom = url }
+}
+
 /// ROM catalog: "Images" (builds that can boot here, with a direct download) and "Phone brands" (every maker people ask
 /// about: why their own firmware can't run in a generic VM, where they publish it, and the closest image that can).
 /// DroidBox hosts and mirrors nothing — downloads come from the project's own file host, and the progress shown is the
@@ -7,6 +23,7 @@ import SwiftUI
 struct ROMCatalogView: View {
     @Environment(\.presentationMode) private var presentationMode
     @State private var tab = 0
+    @StateObject private var importer = CatalogImportCoordinator()
 
     var body: some View {
         NavigationView {
@@ -26,6 +43,11 @@ struct ROMCatalogView: View {
             }
         }
         .navigationViewStyle(StackNavigationViewStyle())
+        .environmentObject(importer)
+        .sheet(item: $importer.request) { r in
+            ImportFlowView(preloaded: r.url, recommendedRAMMB: r.ramMB) { _ in importer.markCreated(from: r.url) }
+                .environmentObject(LibraryStore.shared)
+        }
     }
 
     // MARK: images
@@ -172,25 +194,23 @@ struct PhoneBrandDetailView: View {
 
 // MARK: - download + import
 
-private struct CatalogImportRequest: Identifiable {
-    let id = UUID()
-    let url: URL
-    let ramMB: Int
-}
-
 /// One row of download UI for a catalog image: real byte progress, a cancel, and a hand-off to the normal import flow.
 struct CatalogDownloadSection: View {
     let image: CatalogImage
 
+    @EnvironmentObject private var importer: CatalogImportCoordinator
     @StateObject private var downloader = ROMDownloader()
-    @State private var request: CatalogImportRequest?
+    @State private var created = false
 
     var body: some View {
         Section(header: Text("Add it to DroidBox"), footer: Text(footerText)) {
             switch downloader.phase {
             case .idle, .cancelled:
-                if let d = image.download {
-                    Button { downloader.start(d) } label: {
+                if created {
+                    Label("VM created. Close the catalog to open it.", systemImage: "checkmark.seal.fill")
+                        .font(.footnote).foregroundColor(.green)
+                } else if let d = image.download {
+                    Button { created = false; downloader.start(d) } label: {
                         Label("Download and create a VM (\(d.sizeText))", systemImage: "arrow.down.circle")
                     }
                 } else {
@@ -211,20 +231,23 @@ struct CatalogDownloadSection: View {
                 HStack(spacing: 8) { ProgressView(); Text("Checking the downloaded file…").font(.footnote) }
             case .finished(let url):
                 Button {
-                    request = CatalogImportRequest(url: url, ramMB: image.recommendedRAMMB)
+                    importer.create(from: url, ramMB: image.recommendedRAMMB)
                 } label: { Label("Create a VM from \(url.lastPathComponent)", systemImage: "plus.rectangle.on.folder") }
                 Text("Saved in DroidBox's Downloads folder. Creating the VM moves it into the VM and opens the usual compatibility check.")
                     .font(.caption).foregroundColor(.secondary)
-                Button("Delete the download") { downloader.cancel(); try? FileManager.default.removeItem(at: url) }
+                Button("Delete the download") { downloader.reset(); try? FileManager.default.removeItem(at: url) }
                     .foregroundColor(.red)
             case .failed(let message):
                 Text(message).font(.footnote).foregroundColor(.red)
                 if let d = image.download { Button("Try again") { downloader.start(d) } }
             }
         }
-        .sheet(item: $request) { r in
-            ImportFlowView(preloaded: r.url, recommendedRAMMB: r.ramMB)
-                .environmentObject(LibraryStore.shared)
+        // The import sheet belongs to the catalog root; this row only learns when it closed, because the download it
+        // handed over has been moved into the new VM's folder by then.
+        .onChange(of: importer.request?.id) { newID in
+            guard newID == nil else { return }
+            if importer.createdFrom != nil { created = true }
+            downloader.reset()
         }
     }
 
