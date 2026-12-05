@@ -22,6 +22,9 @@ enum Paths {
     static func marker(_ id: UUID) -> URL { vmDir(id).appendingPathComponent("run-marker.json") }
     static func serialLog(_ id: UUID) -> URL { vmDir(id).appendingPathComponent("logs/serial.log") }
     static func qemuLog(_ id: UUID) -> URL { vmDir(id).appendingPathComponent("logs/qemu.log") }
+    /// QEMU keeps qemu.log open through stderr and writes at its own offset, so anything appended to it would be
+    /// overwritten. Guest state captured over QMP goes here instead.
+    static func guestStateLog(_ id: UUID) -> URL { vmDir(id).appendingPathComponent("logs/guest-state.log") }
 
     /// Firmware/BIOS files bundled by scripts/build-qemu-ios.sh (SeaBIOS, vgabios, EDK2…).
     static var qemuShare: URL? { Bundle.main.url(forResource: "qemu-share", withExtension: nil) }

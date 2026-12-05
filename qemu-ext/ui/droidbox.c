@@ -27,6 +27,7 @@
 #include "system/system.h"
 #include "system/runstate.h"
 #include "system/replay.h"
+#include "qemu/timer.h"
 #include <pthread.h>
 #include <setjmp.h>
 #include <unistd.h>
@@ -120,6 +121,7 @@ static void db_gfx_switch(DisplayChangeListener *dcl, DisplaySurface *s)
     G.buf = calloc((size_t)h, (size_t)G.stride);
     db_blit(s, 0, 0, w, h);
     pthread_mutex_unlock(&G.mu);
+    fprintf(stderr, "droidbox: console surface %dx%d\n", w, h);
     db_notify();
 }
 
@@ -133,7 +135,24 @@ static void db_gfx_update(DisplayChangeListener *dcl, int x, int y, int w, int h
     db_notify();
 }
 
-static void db_refresh(DisplayChangeListener *dcl) { graphic_hw_update(dcl->con); }
+static void db_refresh(DisplayChangeListener *dcl)
+{
+    static int64_t last_report;
+    static int refreshes;
+
+    graphic_hw_update(dcl->con);
+    refreshes++;
+    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+    if (now - last_report >= 5000) {
+        last_report = now;
+        QemuConsole *con = dcl->con;
+        DisplaySurface *s = qemu_console_surface(con);
+        fprintf(stderr, "droidbox: main loop alive, %d refreshes, console %dx%d, surface %s\n",
+                refreshes, qemu_console_get_width(con, 0), qemu_console_get_height(con, 0),
+                s ? "present" : "null");
+        fflush(stderr);
+    }
+}
 
 static const DisplayChangeListenerOps db_ops = {
     .dpy_name        = "droidbox",
@@ -151,6 +170,7 @@ static void db_machine_ready(Notifier *n, void *opaque)
     G.dcl.con = con;
     register_displaychangelistener(&G.dcl);
     G.registered = true;
+    fprintf(stderr, "droidbox: display listener registered on console 0\n");
 }
 static Notifier db_ready_notifier = { .notify = db_machine_ready };
 

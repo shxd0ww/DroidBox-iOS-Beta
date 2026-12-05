@@ -51,7 +51,7 @@ struct SerialLogView: View {
     var body: some View {
         NavigationView {
             VStack(spacing: 0) {
-                Picker("Log", selection: $source) { Text("Guest serial console").tag(0); Text("QEMU log").tag(1) }
+                Picker("Log", selection: $source) { Text("Serial").tag(0); Text("QEMU log").tag(1); Text("Guest state").tag(2) }
                     .pickerStyle(SegmentedPickerStyle()).padding()
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -71,5 +71,11 @@ struct SerialLogView: View {
             .onChange(of: source) { _ in reload() }
         }
     }
-    private func reload() { text = LogReader.tail(source == 0 ? Paths.serialLog(vmID) : Paths.qemuLog(vmID)) }
+    private func reload() {
+        switch source {
+        case 0:  text = LogReader.tail(Paths.serialLog(vmID))
+        case 1:  text = LogReader.tail(Paths.qemuLog(vmID))
+        default: text = LogReader.tail(Paths.guestStateLog(vmID))
+        }
+    }
 }

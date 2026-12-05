@@ -153,8 +153,45 @@ final class VMRunner: ObservableObject {
         let c = QMPClient(port: port)
         c.connect(timeout: 2) { [weak self] ok in
             guard let self = self else { return }
-            if ok { self.qmp = c; DispatchQueue.main.async { self.qmpConnected = true; if self.stage == .startingQEMU { self.stage = .waitingForFirstFrame } } }
+            if ok {
+                self.qmp = c
+                DispatchQueue.main.async { self.qmpConnected = true; if self.stage == .startingQEMU { self.stage = .waitingForFirstFrame } }
+                // Two snapshots: one right away, one later, so the log shows whether the guest CPU is advancing at all.
+                self.dumpGuestState(c, label: "connected")
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10) { [weak self] in
+                    guard let self = self, self.qmp === c, self.stage.isActive else { return }
+                    self.dumpGuestState(c, label: "10 s after QMP connected")
+                }
+            }
             else { c.close(); DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { self.connectQMP(port: port, attempts: attempts - 1) } }
+        }
+    }
+
+    /// `info registers` shows where the guest CPU is. If RIP never moves between the two snapshots, the guest is not
+    /// executing; if it moves but the console never changes, the guest is running but not drawing.
+    private func dumpGuestState(_ q: QMPClient, label: String) {
+        let monitors = ["info status", "info registers", "info cpus", "info block"]
+        var out = "--- guest state (\(label)) ---\n"
+        let group = DispatchGroup()
+        for cmd in monitors {
+            group.enter()
+            q.send(["execute": "human-monitor-command", "arguments": ["command-line": cmd]]) { r in
+                switch r {
+                case .success(let v): out += "$ \(cmd)\n\(v as? String ?? "(no output)")\n"
+                case .failure(let e): out += "$ \(cmd)\n<\(e.localizedDescription)>\n"
+                }
+                group.leave()
+            }
+        }
+        group.notify(queue: .global(qos: .utility)) { [weak self] in
+            guard let self = self else { return }
+            let url = Paths.guestStateLog(self.config.id)
+            guard let data = out.data(using: .utf8) else { return }
+            if let fh = try? FileHandle(forWritingTo: url) {
+                fh.seekToEndOfFile(); fh.write(data); try? fh.close()
+            } else {
+                try? data.write(to: url)
+            }
         }
     }
 
