@@ -31,7 +31,13 @@ enum QEMUArguments {
         add("-display", "none", "-monitor", "none")
 
         // ---- CPU / machine ----------------------------------------------------------------------------------------
-        let tcg = "tcg,thread=\(c.multiThreadedTCG ? "multi" : "single"),tb-size=\(tbSizeMB(ramMB: c.ramMB))"
+        var tcg = "tcg,thread=\(c.multiThreadedTCG ? "multi" : "single"),tb-size=\(tbSizeMB(ramMB: c.ramMB))"
+        // A sideloaded app has no dynamic-codesigning entitlement, so MAP_JIT is refused. UTM's QEMU then needs
+        // split-wx (a vm_remap'd RW/RX mirror): that is the only allocation path that carries the iOS 26 (TXM)
+        // `brk #0x69` handshake StikDebug's legacy.js answers. Without it generated code is never made executable
+        // and the guest CPU never gets going (display stays at "Guest has not initialized the display").
+        // The interpreter engine generates no code, so it must not get this option.
+        if engine == .jit { tcg += ",split-wx=on" }
         add("-accel", tcg)                                           // TCG only. There is no hvf/kvm anywhere in this file.
         add("-smp", "\(c.cores)", "-m", "\(c.ramMB)")
         switch c.profile {
@@ -86,7 +92,6 @@ enum QEMUArguments {
         add("-audiodev", "none,id=snd0", "-device", "virtio-sound-pci,audiodev=snd0")   // null backend: coreaudio isn't built in
 
         if let tag = loadSnapshot { add("-loadvm", tag) }
-        _ = engine
         return a
     }
 }
