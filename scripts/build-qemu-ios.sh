@@ -58,6 +58,14 @@ die() { echo "error: $*" >&2; exit 1; }
 step() { echo; echo "==> $*"; }
 # PlistBuddy Set fails when the key is absent, and UTM's framework plists do not always carry these keys.
 plist_set() { /usr/libexec/PlistBuddy -c "Set $2 $3" "$1" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add $2 string $3" "$1" >/dev/null; }
+# Xcode's embed validation expects the usual iOS framework keys; UTM's generated plists only carry the basics.
+plist_ensure_ios_framework() {
+  plist_set "$1" :CFBundlePackageType FMWK
+  if ! /usr/libexec/PlistBuddy -c "Print :CFBundleSupportedPlatforms" "$1" >/dev/null 2>&1; then
+    /usr/libexec/PlistBuddy -c "Add :CFBundleSupportedPlatforms array" \
+                            -c "Add :CFBundleSupportedPlatforms:0 string iPhoneOS" "$1" >/dev/null
+  fi
+}
 
 [ "$(uname)" = "Darwin" ] || die "iOS builds need macOS."
 for t in xcodebuild xcrun git python3 curl patch tar otool install_name_tool codesign bunzip2 meson ninja pkg-config nasm; do
@@ -192,7 +200,9 @@ for engine in $ENGINES; do
     install_name_tool -id "@rpath/$NEW.framework/$NEW" "$STAGE/$NEW.framework/$NEW"
     plist_set "$STAGE/$NEW.framework/Info.plist" :CFBundleExecutable "$NEW"
     plist_set "$STAGE/$NEW.framework/Info.plist" :CFBundleName "$NEW"
-    plist_set "$STAGE/$NEW.framework/Info.plist" :CFBundleIdentifier "com.droidbox.qemu.$NEW"
+    # Xcode rejects bundle identifiers containing '_' when the framework is embedded, so lower-case and de-underscore
+    plist_set "$STAGE/$NEW.framework/Info.plist" :CFBundleIdentifier \
+        "com.droidbox.qemu.$(printf '%s' "$NEW" | tr '[:upper:]_' '[:lower:]-')"
     if ! nm -gU "$STAGE/$NEW.framework/$NEW" | grep -q "_droidbox_qemu_run"; then
       echo "--- symbol report for $NEW (goes into the build log) ---"
       echo "external defined symbols: $(nm -gU "$STAGE/$NEW.framework/$NEW" 2>/dev/null | wc -l)"
@@ -228,6 +238,7 @@ done
 
 # ---- xcframeworks (one per framework; the app's Embed phase copies the ios-arm64 slice of each) -------------------------
 step "creating xcframeworks"
+for fw in "$STAGE"/*.framework; do plist_ensure_ios_framework "$fw/Info.plist"; done
 rm -rf "$OUT"/*.xcframework
 for fw in "$STAGE"/*.framework; do
   name="$(basename "$fw" .framework)"
