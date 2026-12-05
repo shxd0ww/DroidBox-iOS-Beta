@@ -28,9 +28,36 @@
 #include "system/runstate.h"
 #include "system/replay.h"
 #include <pthread.h>
+#include <setjmp.h>
+#include <unistd.h>
 
 #define DB_LOCK()   bql_lock()
 #define DB_UNLOCK() bql_unlock()
+
+/*
+ * QEMU reports a fatal configuration problem by calling exit() — error_fatal, for instance when the TCG code buffer
+ * cannot be mapped. This code lives inside the app, so that would take DroidBox down with it and leave nothing to read.
+ * The call is trapped here instead: droidbox_qemu_run() returns the status and droidbox_qemu_fatal() says the library
+ * must not be used again.
+ */
+static jmp_buf      db_exit_jmp;
+static volatile int db_exit_armed;
+static int          db_exit_status;
+static int          db_fatal;
+
+void exit(int status);
+void exit(int status)
+{
+    if (db_exit_armed) {
+        db_exit_armed = 0;
+        db_exit_status = status;
+        db_fatal = 1;
+        longjmp(db_exit_jmp, 1);
+    }
+    _exit(status);
+}
+
+int droidbox_qemu_fatal(void) { return db_fatal; }
 
 typedef void (*droidbox_frame_cb)(void *ctx);
 typedef struct { int width, height, stride; uint64_t generation; } droidbox_fb_info;
@@ -39,6 +66,7 @@ typedef struct { int width, height, stride; uint64_t generation; } droidbox_fb_i
  * shared library even if the build compiles with hidden visibility or the linker garbage-collects sections. */
 #define DB_EXPORT __attribute__((visibility("default"), used))
 DB_EXPORT int  droidbox_qemu_run(int argc, char **argv);
+DB_EXPORT int  droidbox_qemu_fatal(void);
 DB_EXPORT void droidbox_set_frame_callback(droidbox_frame_cb cb, void *ctx);
 DB_EXPORT int  droidbox_fb_lock(droidbox_fb_info *i, const uint8_t **px);
 DB_EXPORT void droidbox_fb_unlock(void);
@@ -146,6 +174,11 @@ void droidbox_fb_unlock(void) { pthread_mutex_unlock(&G.mu); }
 int droidbox_qemu_run(int argc, char **argv)
 {
     qemu_add_machine_init_done_notifier(&db_ready_notifier);
+    if (setjmp(db_exit_jmp) != 0) {
+        /* QEMU called exit(): a fatal init error. Its state is unusable, so the caller must not call back in. */
+        return db_exit_status ? db_exit_status : 1;
+    }
+    db_exit_armed = 1;
     qemu_init(argc, argv);
     bql_unlock();
     replay_mutex_unlock();
@@ -156,6 +189,7 @@ int droidbox_qemu_run(int argc, char **argv)
     qemu_cleanup(status);
     bql_unlock();
     replay_mutex_unlock();
+    db_exit_armed = 0;
     return status;
 }
 

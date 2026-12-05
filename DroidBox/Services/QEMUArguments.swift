@@ -55,13 +55,14 @@ enum QEMUArguments {
         }
 
         // ---- storage: read-only base + qcow2 overlay with `backing=` pointing at the base node ------------------------
+        if c.profile == .aarch64Virt && c.hasISO { add("-device", "qemu-xhci") }   // the ISO's usb-storage needs this bus
         for d in r.drives {
             let n = d.ref.node
             if d.ref.format == .iso {
                 add("-blockdev", "driver=file,node-name=\(n)-f,filename=\(esc(d.path)),read-only=on")
                 add("-blockdev", "driver=raw,node-name=\(n),file=\(n)-f,read-only=on")
                 if c.profile == .x86_64Q35 { add("-device", "ide-cd,drive=\(n),bootindex=0") }
-                else { add("-device", "usb-storage,drive=\(n)") }       // arm64 ISO via UEFI; needs -device qemu-xhci below
+                else { add("-device", "usb-storage,drive=\(n)") }       // arm64 ISO via UEFI; needs the qemu-xhci bus added above
             } else if let base = d.basePath {
                 let baseFmt = d.ref.format == .qcow2 ? "qcow2" : "raw"
                 add("-blockdev", "driver=file,node-name=\(n)-bf,filename=\(esc(base)),read-only=on")
@@ -75,7 +76,6 @@ enum QEMUArguments {
                 add("-device", "virtio-blk-pci,drive=\(n)")
             }
         }
-        if c.profile == .aarch64Virt && c.hasISO { add("-device", "qemu-xhci") }
 
         // ---- display / input / net / sound ---------------------------------------------------------------------------
         switch c.profile {

@@ -5,9 +5,11 @@
 #include <pthread.h>
 
 static void *g_lib;
+static int   g_poisoned;          /* QEMU hit a fatal error; its state cannot be reused in this process */
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static int  (*p_run)(int, char **);
+static int  (*p_fatal)(void);
 static void (*p_powerdown)(void);
 static void (*p_quit)(void);
 static void (*p_set_cb)(db_frame_cb, void *);
@@ -23,9 +25,14 @@ int db_load(const char *path, char *err, size_t errlen)
 {
     pthread_mutex_lock(&g_mu);
     if (g_lib) { pthread_mutex_unlock(&g_mu); return 0; }
+    if (g_poisoned) {
+        if (err) snprintf(err, errlen, "QEMU hit a fatal error earlier in this session; restart DroidBox");
+        pthread_mutex_unlock(&g_mu); return -1;
+    }
     g_lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!g_lib) { if (err) snprintf(err, errlen, "%s", dlerror()); pthread_mutex_unlock(&g_mu); return -1; }
     RESOLVE(p_run,       "droidbox_qemu_run");
+    RESOLVE(p_fatal,     "droidbox_qemu_fatal");
     RESOLVE(p_powerdown, "droidbox_request_powerdown");
     RESOLVE(p_quit,      "droidbox_request_quit");
     RESOLVE(p_set_cb,    "droidbox_set_frame_callback");
@@ -37,7 +44,17 @@ int db_load(const char *path, char *err, size_t errlen)
     return 0;
 }
 
-void db_unload(void) { pthread_mutex_lock(&g_mu); if (g_lib) { dlclose(g_lib); g_lib = NULL; } pthread_mutex_unlock(&g_mu); }
+/* After a fatal error QEMU may still have its own threads inside the image, so the library is left loaded. */
+void db_unload(void)
+{
+    pthread_mutex_lock(&g_mu);
+    if (g_lib) {
+        if (p_fatal && p_fatal()) { g_poisoned = 1; }
+        else { dlclose(g_lib); }
+        g_lib = NULL; p_run = NULL; p_fatal = NULL;
+    }
+    pthread_mutex_unlock(&g_mu);
+}
 int  db_is_loaded(void) { return g_lib != NULL; }
 
 void db_redirect_stderr(const char *path) { freopen(path, "w", stderr); setvbuf(stderr, NULL, _IOLBF, 0); }

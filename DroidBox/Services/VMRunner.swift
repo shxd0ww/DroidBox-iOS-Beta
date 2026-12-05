@@ -176,11 +176,14 @@ final class VMRunner: ObservableObject {
         qmp?.close(); qmp = nil
         scope.closeAll()
         db_unload()
-        let ranFor = Date().timeIntervalSince(startedAt)
         DispatchQueue.main.async {
             self.qmpConnected = false
-            if !self.gotFrame && ranFor < 20 {
-                self.stage = .failed("QEMU exited (code \(code)) before the guest drew anything. See the QEMU log.")
+            if !self.gotFrame {
+                // QEMU's own last words are the only useful thing here, so show them instead of "see the log".
+                let tail = LogReader.tail(Paths.qemuLog(self.config.id), bytes: 4096)
+                    .split(separator: "\n").suffix(8).joined(separator: "\n")
+                self.stage = .failed("QEMU stopped before the guest drew anything (exit code \(code))."
+                                     + (tail.isEmpty ? " Its log is empty." : "\n\n" + tail))
                 // keep the marker so the library shows the last log lines
             } else {
                 self.stage = .stopped(code == 0 ? "The VM shut down." : "QEMU exited with code \(code).")

@@ -16,12 +16,28 @@ enum LogReader {
 struct LiveLogTail: View {
     let vmID: UUID
     @State private var text = ""
+    @State private var fromQEMU = false
     private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+
     var body: some View {
         ScrollView {
-            Text(text.isEmpty ? "(no serial output yet)" : text).font(.system(size: 9, design: .monospaced)).foregroundColor(.green)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }.onReceive(timer) { _ in text = String(LogReader.tail(Paths.serialLog(vmID), bytes: 4096).split(separator: "\n").suffix(14).joined(separator: "\n")) }
+            VStack(alignment: .leading, spacing: 2) {
+                if fromQEMU { Text("QEMU log (the guest has not written to the serial console yet)")
+                    .font(.system(size: 8)).foregroundColor(.yellow) }
+                Text(text.isEmpty ? "(no serial output yet)" : text)
+                    .font(.system(size: 9, design: .monospaced)).foregroundColor(fromQEMU ? .yellow : .green)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }.onReceive(timer) { _ in reload() }
+    }
+
+    private func reload() {
+        let serial = LogReader.tail(Paths.serialLog(vmID), bytes: 4096)
+            .split(separator: "\n").suffix(14).joined(separator: "\n")
+        if !serial.isEmpty { text = serial; fromQEMU = false; return }
+        let qemu = LogReader.tail(Paths.qemuLog(vmID), bytes: 4096)
+            .split(separator: "\n").suffix(10).joined(separator: "\n")
+        text = qemu; fromQEMU = !qemu.isEmpty
     }
 }
 
