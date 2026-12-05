@@ -36,12 +36,10 @@ enum MemoryAdvisor {
         let ratio = Double(need) / Double(max(ceilingMB, 1))
         let tip = hasIncreasedMemoryLimit ? "" : " The increased-memory-limit entitlement is not present in this install, which is why the ceiling is low."
         if ratio > 0.9 {
-            return Advice(level: .dangerous, ceilingMB: ceilingMB,
-                          message: "iOS will very likely kill DroidBox. This VM needs about \(need) MB but the app can use roughly \(ceilingMB) MB.\(tip) Lower the RAM.")
+            return Advice(level: .dangerous, message: "iOS will very likely kill DroidBox. This VM needs about \(need) MB but the app can use roughly \(ceilingMB) MB.\(tip) Lower the RAM.", ceilingMB: ceilingMB)
         } else if ratio > 0.7 {
-            return Advice(level: .risky, ceilingMB: ceilingMB,
-                          message: "Risky: about \(need) MB needed of roughly \(ceilingMB) MB available. Background apps or heavy guest use may trigger a kill.\(tip)")
+            return Advice(level: .risky, message: "Risky: about \(need) MB needed of roughly \(ceilingMB) MB available. Background apps or heavy guest use may trigger a kill.\(tip)", ceilingMB: ceilingMB)
         }
-        return Advice(level: .ok, ceilingMB: ceilingMB, message: "About \(need) MB needed of roughly \(ceilingMB) MB available.")
+        return Advice(level: .ok, message: "About \(need) MB needed of roughly \(ceilingMB) MB available.", ceilingMB: ceilingMB)
     }
 }
