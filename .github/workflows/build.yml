@@ -1,0 +1,99 @@
+# Builds DroidBox on GitHub-hosted Macs. Run it from the Actions tab → "DroidBox build" → "Run workflow".
+#
+# Two independent jobs, so a QEMU failure never blocks the app build:
+#   app   (always)               unsigned .ipa of the app alone. No QEMU inside: it launches, imports and checks images,
+#                                but "Boot" reports the missing QEMU library.
+#   qemu  (only if with_qemu)    builds QEMU for iOS with UTM's build system (+ DroidBox's qemu-ext), then an .ipa that includes it.
+#                                Long (hours). Uploads logs even when it fails.
+name: DroidBox build
+on:
+  workflow_dispatch:
+    inputs:
+      with_qemu:
+        description: "Also build QEMU for iOS and an IPA that includes it (slow)"
+        type: boolean
+        default: false
+      engines:
+        description: "QEMU engines: jit (fast, needs JIT at runtime), tci (interpreter, slow build), or both"
+        type: choice
+        options: ["jit", "tci", "jit tci"]
+        default: "jit"
+      targets:
+        description: "QEMU targets (aarch64 = arm64 virt, x86_64 = q35)"
+        type: choice
+        options: ["aarch64 x86_64", "x86_64", "aarch64"]
+        default: "aarch64 x86_64"
+
+jobs:
+  app:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select newest Xcode
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          sudo xcode-select -s /Applications/Xcode_26.0.app 2>/dev/null || true
+          xcodebuild -version
+      - name: Make scripts executable
+        run: chmod +x scripts/*.sh scripts/*.py qemu-ext/apply.sh
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Build unsigned IPA (app only)
+        run: bash scripts/make-ipa.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DroidBox-app-only-ipa
+          path: build/DroidBox.ipa
+      - name: Upload build log
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-build-log
+          path: build/xcodebuild.log
+          if-no-files-found: ignore
+
+  qemu:
+    if: ${{ inputs.with_qemu }}
+    runs-on: macos-15
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select newest Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.0.app 2>/dev/null || true
+          xcodebuild -version
+      - name: Make scripts executable
+        run: chmod +x scripts/*.sh scripts/*.py qemu-ext/apply.sh
+      - name: Install tools (same set as UTM's own CI)
+        run: |
+          brew uninstall cmake 2>/dev/null || true
+          brew install xcodegen bison pkg-config gettext glib-utils libgpg-error nasm make meson
+          (pip3 install --user six pyparsing setuptools || pip3 install --user --break-system-packages six pyparsing setuptools)
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+          rm -f /usr/local/lib/pkgconfig/*.pc || true
+      - name: Build QEMU for iOS
+        run: bash scripts/build-qemu-ios.sh --engines "${{ inputs.engines }}" --targets "${{ inputs.targets }}" 2>&1 | tee qemu-build.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qemu-xcframeworks
+          path: Frameworks/QEMU
+          if-no-files-found: error
+      - name: Build unsigned IPA (with QEMU)
+        run: bash scripts/make-ipa.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DroidBox-with-qemu-ipa
+          path: build/DroidBox.ipa
+      - name: Upload logs (also on failure)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-build-logs
+          path: |
+            qemu-build.log
+            build/xcodebuild.log
+            build/qemu/UTM/build-iOS-*/**/config.log
+            build/qemu/UTM/build-iOS-*/**/meson-log.txt
+          if-no-files-found: ignore

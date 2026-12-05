@@ -1,0 +1,246 @@
+import Foundation
+import UIKit
+import Combine
+
+/// Owns one running VM: resolves files, creates overlays, decides the engine, loads the QEMU library, runs it on a
+/// dedicated thread, connects QMP, and reports **only states it actually observed**.
+final class VMRunner: ObservableObject {
+    enum Stage: Equatable {
+        case idle
+        case preparing(String)              // resolving bookmarks / creating overlays
+        case waitingForJIT(Int)             // seconds spent waiting for CS_DEBUGGED
+        case startingQEMU                   // library loaded, qemu_init running
+        case waitingForFirstFrame           // QEMU alive, guest hasn't drawn anything yet
+        case running
+        case stopped(String)
+        case failed(String)
+        var isActive: Bool { switch self { case .idle, .stopped, .failed: return false; default: return true } }
+    }
+
+    @Published private(set) var stage: Stage = .idle
+    @Published private(set) var engine: Engine?
+    @Published private(set) var qmpConnected = false
+    @Published private(set) var guestSize = CGSize.zero
+    @Published var memoryWarningSeen = false
+    @Published var lastError: String?
+
+    private(set) var config: VMConfig
+    private let store: LibraryStore
+    private let scope = SecurityScopeHolder()
+    private var qmp: QMPClient?
+    private var qemuThread: Thread?
+    private var startedAt = Date()
+    private var gotFrame = false
+    private var frameLock = NSLock()
+    private var framePending = false
+    /// Set by the Metal view; called on the main thread, coalesced to at most one pending call.
+    var onFrame: (() -> Void)?
+
+    init(config: VMConfig, store: LibraryStore = .shared) {
+        self.config = config; self.store = store
+        NotificationCenter.default.addObserver(self, selector: #selector(memWarn), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+    }
+    /// Settings may change between boots; the running instance keeps the config it started with.
+    func updateConfig(_ c: VMConfig) { if !stage.isActive { config = c } }
+    @objc private func memWarn() { DispatchQueue.main.async { self.memoryWarningSeen = true } }
+
+    private func set(_ s: Stage) { DispatchQueue.main.async { self.stage = s } }
+
+    // MARK: start
+    func start(engine requested: Engine, loadSnapshot: String? = nil) {
+        guard !stage.isActive else { return }
+        DispatchQueue.main.async { self.engine = requested; self.gotFrame = false; self.lastError = nil; self.memoryWarningSeen = false }
+        startedAt = Date()
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            do { try launch(engine: requested, loadSnapshot: loadSnapshot) }
+            catch { set(.failed(error.localizedDescription)); store.clearMarker(config.id) }
+        }
+    }
+
+    private func launch(engine: Engine, loadSnapshot: String?) throws {
+        let fm = FileManager.default
+        let vmDir = Paths.vmDir(config.id)
+        try fm.createDirectory(at: vmDir.appendingPathComponent("logs"), withIntermediateDirectories: true)
+        set(.preparing("Resolving image files…"))
+
+        // 1. Resolve files and make sure every writable drive has an overlay.
+        var drives: [ResolvedVM.Drive] = []
+        for ref in config.drives {
+            var base: String?
+            if let b = ref.bookmark {
+                let (url, _) = try BookmarkStore.resolve(b)
+                scope.open(url)
+                try LocalFile.ensureDownloaded(url)
+                guard fm.fileExists(atPath: url.path) else { throw err("\(ref.displayName) is no longer where you picked it. Re-import it.") }
+                base = url.path
+            } else if let rel = ref.containerPath {
+                base = vmDir.appendingPathComponent(rel).path
+            }
+            guard let basePath = base else { continue }
+            if ref.blank || ref.format == .iso {
+                drives.append(.init(ref: ref, basePath: nil, path: basePath))
+            } else {
+                let ov = vmDir.appendingPathComponent("overlays/\(ref.overlayName!)")
+                try fm.createDirectory(at: ov.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if !fm.fileExists(atPath: ov.path) {
+                    set(.preparing("Creating copy-on-write overlay for \(ref.displayName)…"))
+                    try Qcow2.createEmpty(at: ov, virtualSize: ref.virtualSize)
+                }
+                drives.append(.init(ref: ref, basePath: basePath, path: ov.path))
+            }
+        }
+        var resolved = ResolvedVM(drives: drives, kernelPath: nil, ramdiskPath: nil, shareDir: Paths.qemuShare?.path, uefiCode: nil, uefiVars: nil)
+        if let k = config.kernel?.containerPath { resolved.kernelPath = vmDir.appendingPathComponent(k).path }
+        if let r = config.ramdisk?.containerPath { resolved.ramdiskPath = vmDir.appendingPathComponent(r).path }
+        if resolved.shareDir == nil { throw err("The QEMU firmware folder (qemu-share) is not bundled in this build. Run scripts/build-qemu-ios.sh and rebuild.") }
+        if config.profile == .aarch64Virt && resolved.kernelPath == nil {
+            let code = resolved.shareDir! + "/edk2-aarch64-code.fd", vars = vmDir.appendingPathComponent("uefi-vars.fd").path
+            guard fm.fileExists(atPath: code) else { throw err("No kernel was provided and the EDK2 UEFI firmware is not bundled.") }
+            if !fm.fileExists(atPath: vars) { try fm.copyItem(atPath: resolved.shareDir! + "/edk2-arm-vars.fd", toPath: vars) }
+            resolved.uefiCode = code; resolved.uefiVars = vars
+        }
+
+        // 2. JIT gate. The JIT engine needs a debugger; the interpreter doesn't.
+        let jit = JITManager.shared
+        if engine == .jit {
+            if !JITManager.isDebugged {
+                if jit.method == .stikDebug { DispatchQueue.main.async { jit.requestStikDebug() } }
+                let ok = jit.waitForDebugger(timeout: 180) { t in self.set(.waitingForJIT(Int(t))) }
+                if !ok { throw err("JIT never became active (no debugger attached within 3 minutes). Nothing was started.") }
+            }
+        }
+
+        // 3. Load QEMU.
+        let libName = "DBQemu-\(config.profile.qemuTarget)-\(engine.rawValue)"
+        guard let fw = Bundle.main.privateFrameworksURL?.appendingPathComponent("\(libName).framework/\(libName)"),
+              fm.fileExists(atPath: fw.path) else {
+            throw err("The \(engine.label) QEMU library for \(config.profile.qemuTarget) (\(libName).framework) is not bundled in this build.")
+        }
+        var e = [CChar](repeating: 0, count: 512)
+        if db_load(fw.path, &e, e.count) != 0 { throw err("Could not load QEMU: \(String(cString: e))") }
+        let ctx = Unmanaged.passUnretained(self).toOpaque()
+        db_set_frame_callback({ c in Unmanaged<VMRunner>.fromOpaque(c!).takeUnretainedValue().frameArrived() }, ctx)
+
+        // 4. Arguments → argv. Log them verbatim so the log viewer shows exactly what ran.
+        let port = UInt16.random(in: 47000...59000)
+        let args = QEMUArguments.build(config: config, resolved: resolved, engine: engine, qmpPort: port,
+                                       serialLog: Paths.serialLog(config.id).path, loadSnapshot: loadSnapshot)
+        db_redirect_stderr(Paths.qemuLog(config.id).path)
+        fputs("$ \(args.joined(separator: " "))\n", stderr)
+
+        store.writeMarker(config.id, state: "starting")
+        set(.startingQEMU)
+        var cfg = config; cfg.lastRun = Date(); try? store.save(cfg)
+
+        let t = Thread { [weak self] in
+            var cargs: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) } + [nil]
+            let rc = db_run(Int32(args.count), &cargs)
+            cargs.forEach { free($0) }
+            self?.qemuExited(code: rc)
+        }
+        t.stackSize = 16 << 20
+        t.name = "qemu-main"
+        t.qualityOfService = .userInteractive
+        qemuThread = t
+        t.start()
+
+        // 5. Control channel (real connection or an honest failure).
+        connectQMP(port: port, attempts: 60)
+    }
+
+    private func connectQMP(port: UInt16, attempts: Int) {
+        guard attempts > 0, stage.isActive else { return }
+        let c = QMPClient(port: port)
+        c.connect(timeout: 2) { [weak self] ok in
+            guard let self = self else { return }
+            if ok { self.qmp = c; DispatchQueue.main.async { self.qmpConnected = true; if self.stage == .startingQEMU { self.stage = .waitingForFirstFrame } } }
+            else { c.close(); DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { self.connectQMP(port: port, attempts: attempts - 1) } }
+        }
+    }
+
+    // MARK: callbacks from QEMU
+    fileprivate func frameArrived() {
+        frameLock.lock(); let schedule = !framePending; framePending = true; frameLock.unlock()
+        guard schedule else { return }
+        DispatchQueue.main.async { [self] in
+            frameLock.lock(); framePending = false; frameLock.unlock()
+            var info = db_fb_info(); var px: UnsafePointer<UInt8>?
+            if db_fb_lock(&info, &px) == 0 { guestSize = CGSize(width: Int(info.width), height: Int(info.height)) }
+            db_fb_unlock()
+            if !gotFrame { gotFrame = true; stage = .running; store.writeMarker(config.id, state: "running") }
+            onFrame?()
+        }
+    }
+
+    private func qemuExited(code: Int32) {
+        qmp?.close(); qmp = nil
+        scope.closeAll()
+        db_unload()
+        let ranFor = Date().timeIntervalSince(startedAt)
+        DispatchQueue.main.async {
+            self.qmpConnected = false
+            if !self.gotFrame && ranFor < 20 {
+                self.stage = .failed("QEMU exited (code \(code)) before the guest drew anything. See the QEMU log.")
+                // keep the marker so the library shows the last log lines
+            } else {
+                self.stage = .stopped(code == 0 ? "The VM shut down." : "QEMU exited with code \(code).")
+                self.store.writeMarker(self.config.id, state: "stopped")
+            }
+        }
+    }
+
+    // MARK: control
+    func powerDown() { if let q = qmp { q.send(["execute": "system_powerdown"]) { _ in } } else { db_request_powerdown() } }
+    func forceQuit() { if let q = qmp { q.send(["execute": "quit"]) { _ in } } else { db_request_quit() } }
+
+    func touch(type: Int32, slot: Int32, trackingID: Int32, x: Int32, y: Int32) { db_touch(type, slot, trackingID, x, y) }
+    @discardableResult func key(_ name: String, down: Bool) -> Bool { db_key(name, down ? 1 : 0) == 0 }
+    /// Press and release, with a short gap so Android's input dispatcher sees both edges.
+    func tap(_ names: [String]) {
+        for n in names { key(n, down: true) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { for n in names.reversed() { self.key(n, down: false) } }
+    }
+
+    /// Tries each key combination in order until QEMU accepts every key name in it (some builds lack e.g. `ac_back`).
+    func tapFirstAvailable(_ options: [[String]]) {
+        for names in options {
+            var pressed: [String] = []
+            for n in names { if key(n, down: true) { pressed.append(n) } else { break } }
+            if pressed.count == names.count {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { for n in pressed.reversed() { self.key(n, down: false) } }
+                return
+            }
+            for n in pressed.reversed() { key(n, down: false) }
+        }
+    }
+
+    // MARK: snapshots
+    private var snapshotNodes: [String] {
+        let writable = config.drives.filter { $0.overlayName != nil || $0.blank }
+        return writable.sorted { ($0.role == .userdata || $0.role == .wholeDisk) && !($1.role == .userdata || $1.role == .wholeDisk) }.map { $0.node }
+    }
+    func takeSnapshot(tag: String, completion: @escaping (String?) -> Void) {
+        guard let q = qmp, !snapshotNodes.isEmpty else { completion("The VM isn't running (or QMP isn't connected yet)."); return }
+        q.saveSnapshot(tag: tag, nodes: snapshotNodes) { r in
+            DispatchQueue.main.async {
+                switch r { case .success: self.store.addSnapshot(self.config.id, tag: tag); completion(nil)
+                           case .failure(let e): completion(e.localizedDescription) }
+            }
+        }
+    }
+    func restoreSnapshot(tag: String, completion: @escaping (String?) -> Void) {
+        guard let q = qmp else { completion("QMP isn't connected."); return }
+        q.loadSnapshot(tag: tag, nodes: snapshotNodes) { r in DispatchQueue.main.async { if case .failure(let e) = r { completion(e.localizedDescription) } else { completion(nil) } } }
+    }
+    func deleteSnapshot(tag: String, completion: @escaping (String?) -> Void) {
+        if let q = qmp {
+            q.deleteSnapshot(tag: tag, nodes: snapshotNodes) { r in
+                DispatchQueue.main.async {
+                    if case .failure(let e) = r { completion(e.localizedDescription) } else { self.store.removeSnapshot(self.config.id, tag: tag); completion(nil) }
+                }
+            }
+        } else { completion("Snapshots can only be deleted while the VM is running (the qcow2 overlays are edited by QEMU).") }
+    }
+
+    private func err(_ m: String) -> NSError { NSError(domain: "DroidBox", code: 10, userInfo: [NSLocalizedDescriptionKey: m]) }
+}

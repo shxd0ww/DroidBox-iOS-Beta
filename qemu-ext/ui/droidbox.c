@@ -1,0 +1,193 @@
+/*
+ * DroidBox display + input backend for QEMU.
+ *
+ * Compiled INTO the QEMU library (not into the app). Provides:
+ *   - droidbox_qemu_run():   qemu_init() + main loop (returns, never exit()s), plus registration of a
+ *                            DisplayChangeListener once the machine is ready, so the guest framebuffer is mirrored
+ *                            into a BGRA8 buffer the app can read
+ *   - droidbox_touch()/droidbox_key(): inject virtio-multitouch / virtio-keyboard events
+ *   - droidbox_request_powerdown()/droidbox_request_quit()
+ *
+ * Written against UTM's QEMU 10.0.2 tree (qemu-10.0.2-utm). The display/input API usage was checked by compiling this
+ * file inside that source tree (Linux host, x86_64-softmmu): it builds with no warnings. It has not been built for iOS
+ * or run on a device. Other QEMU versions will likely need header/signature changes (docs/QEMU-INTEGRATION.md).
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+#include "qemu/osdep.h"
+#include "qemu/main-loop.h"
+#include "qemu/notify.h"
+#include "qemu/error-report.h"
+#include "qapi/error.h"
+#include "qapi/util.h"
+#include "qapi/qapi-types-ui.h"
+#include "qapi/qapi-types-run-state.h"
+#include "ui/console.h"
+#include "ui/input.h"
+#include "system/system.h"
+#include "system/runstate.h"
+#include "system/replay.h"
+#include <pthread.h>
+
+#define DB_LOCK()   bql_lock()
+#define DB_UNLOCK() bql_unlock()
+
+typedef void (*droidbox_frame_cb)(void *ctx);
+typedef struct { int width, height, stride; uint64_t generation; } droidbox_fb_info;
+
+/* Exported entry points (resolved by dlsym from QEMUBridge/DBQemu.c). */
+int  droidbox_qemu_run(int argc, char **argv);
+void droidbox_set_frame_callback(droidbox_frame_cb cb, void *ctx);
+int  droidbox_fb_lock(droidbox_fb_info *i, const uint8_t **px);
+void droidbox_fb_unlock(void);
+void droidbox_touch(int type, int slot, int tracking_id, int x, int y);
+int  droidbox_key(const char *name, int down);
+void droidbox_request_powerdown(void);
+void droidbox_request_quit(void);
+
+static struct {
+    pthread_mutex_t   mu;
+    uint8_t          *buf;
+    int               w, h, stride;
+    uint64_t          gen;
+    droidbox_frame_cb cb;
+    void             *ctx;
+    DisplayChangeListener dcl;
+    bool              registered;
+} G = { .mu = PTHREAD_MUTEX_INITIALIZER };
+
+static struct touch_slot touch_slots[INPUT_EVENT_SLOTS_MAX];
+
+void droidbox_set_frame_callback(droidbox_frame_cb cb, void *ctx) { G.cb = cb; G.ctx = ctx; }
+
+/* ---- framebuffer mirror -------------------------------------------------------------------------------------- */
+
+/* Convert [x,y,w,h] of whatever format the guest uses into BGRA8 (PIXMAN_x8r8g8b8) in G.buf. Caller holds G.mu. */
+static void db_blit(DisplaySurface *s, int x, int y, int w, int h)
+{
+    if (!G.buf || x < 0 || y < 0) { return; }
+    if (x + w > G.w) { w = G.w - x; }
+    if (y + h > G.h) { h = G.h - y; }
+    if (w <= 0 || h <= 0) { return; }
+    pixman_image_t *dst = pixman_image_create_bits(PIXMAN_x8r8g8b8, G.w, G.h, (uint32_t *)G.buf, G.stride);
+    pixman_image_composite(PIXMAN_OP_SRC, s->image, NULL, dst, x, y, 0, 0, x, y, w, h);
+    pixman_image_unref(dst);
+    G.gen++;
+}
+
+static void db_notify(void)
+{
+    droidbox_frame_cb cb = G.cb;
+    if (cb) { cb(G.ctx); }
+}
+
+static void db_gfx_switch(DisplayChangeListener *dcl, DisplaySurface *s)
+{
+    pthread_mutex_lock(&G.mu);
+    int w = surface_width(s), h = surface_height(s);
+    free(G.buf);
+    G.w = w; G.h = h; G.stride = w * 4;
+    G.buf = calloc((size_t)h, (size_t)G.stride);
+    db_blit(s, 0, 0, w, h);
+    pthread_mutex_unlock(&G.mu);
+    db_notify();
+}
+
+static void db_gfx_update(DisplayChangeListener *dcl, int x, int y, int w, int h)
+{
+    DisplaySurface *s = qemu_console_surface(dcl->con);
+    if (!s) { return; }
+    pthread_mutex_lock(&G.mu);
+    db_blit(s, x, y, w, h);
+    pthread_mutex_unlock(&G.mu);
+    db_notify();
+}
+
+static void db_refresh(DisplayChangeListener *dcl) { graphic_hw_update(dcl->con); }
+
+static const DisplayChangeListenerOps db_ops = {
+    .dpy_name        = "droidbox",
+    .dpy_refresh     = db_refresh,
+    .dpy_gfx_update  = db_gfx_update,
+    .dpy_gfx_switch  = db_gfx_switch,
+};
+
+static void db_machine_ready(Notifier *n, void *opaque)
+{
+    QemuConsole *con = qemu_console_lookup_by_index(0);
+    if (!con) { error_report("droidbox: machine has no graphic console (is a virtio-gpu/vga device configured?)"); return; }
+    for (int i = 0; i < INPUT_EVENT_SLOTS_MAX; i++) { touch_slots[i].tracking_id = -1; }
+    G.dcl.ops = &db_ops;
+    G.dcl.con = con;
+    register_displaychangelistener(&G.dcl);
+    G.registered = true;
+}
+static Notifier db_ready_notifier = { .notify = db_machine_ready };
+
+int droidbox_fb_lock(droidbox_fb_info *i, const uint8_t **px)
+{
+    pthread_mutex_lock(&G.mu);          /* always returns with the mutex held; pair with droidbox_fb_unlock() */
+    if (!G.buf) { return -1; }
+    i->width = G.w; i->height = G.h; i->stride = G.stride; i->generation = G.gen;
+    *px = G.buf;
+    return 0;
+}
+void droidbox_fb_unlock(void) { pthread_mutex_unlock(&G.mu); }
+
+/* ---- entry point ---------------------------------------------------------------------------------------------- */
+
+/*
+ * system/main.c is compiled into the QEMU *executable* only, not into the shared library UTM's build produces, so there
+ * is no main() or qemu_default_main() to call. This reproduces what main() + qemu_default_main() do, on the calling
+ * thread, but returns instead of calling exit(): exit() would terminate the whole app when a VM shuts down.
+ */
+int droidbox_qemu_run(int argc, char **argv)
+{
+    qemu_add_machine_init_done_notifier(&db_ready_notifier);
+    qemu_init(argc, argv);
+    bql_unlock();
+    replay_mutex_unlock();
+
+    replay_mutex_lock();
+    bql_lock();
+    int status = qemu_main_loop();
+    qemu_cleanup(status);
+    bql_unlock();
+    replay_mutex_unlock();
+    return status;
+}
+
+/* ---- input ------------------------------------------------------------------------------------------------------- */
+
+/*
+ * Uses QEMU's own console_handle_touch_event() (the helper GTK and D-Bus use). It owns the tracking ids, re-sends every
+ * active slot on each update and emits the touch button — details a hand-rolled version gets wrong.
+ */
+void droidbox_touch(int type, int slot, int tracking_id, int x, int y)
+{
+    (void)tracking_id;
+    if (!G.registered || slot < 0) { return; }
+    InputMultiTouchType t;
+    switch (type) {
+    case 0:  t = INPUT_MULTI_TOUCH_TYPE_BEGIN;  break;
+    case 1:  t = INPUT_MULTI_TOUCH_TYPE_UPDATE; break;
+    default: t = INPUT_MULTI_TOUCH_TYPE_END;    break;   /* end and cancel both lift the finger, as in ui/gtk.c */
+    }
+    DB_LOCK();
+    console_handle_touch_event(G.dcl.con, touch_slots, (uint64_t)slot, G.w, G.h, x, y, t, NULL);
+    DB_UNLOCK();
+}
+
+int droidbox_key(const char *name, int down)
+{
+    if (!G.registered) { return -1; }
+    int q = qapi_enum_parse(&QKeyCode_lookup, name, -1, NULL);   /* QEMU resolves "a", "ret", "ac_back"… itself */
+    if (q < 0) { return -1; }
+    DB_LOCK();
+    qemu_input_event_send_key_qcode(G.dcl.con, (QKeyCode)q, down != 0);
+    DB_UNLOCK();
+    return 0;
+}
+
+void droidbox_request_powerdown(void) { DB_LOCK(); qemu_system_powerdown_request(); DB_UNLOCK(); }
+void droidbox_request_quit(void)      { DB_LOCK(); qemu_system_shutdown_request(SHUTDOWN_CAUSE_HOST_QMP_QUIT); DB_UNLOCK(); }

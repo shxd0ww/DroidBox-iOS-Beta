@@ -1,0 +1,54 @@
+# Generate the Xcode project with:  brew install xcodegen && xcodegen generate
+name: DroidBox
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "14.0"
+  createIntermediateGroups: true
+packages:
+  ZIPFoundation:
+    url: https://github.com/weichsel/ZIPFoundation
+    from: 0.9.19
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "14.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_BITCODE: NO
+targets:
+  DroidBox:
+    type: application
+    platform: iOS
+    sources:
+      - path: DroidBox
+      - path: QEMUBridge
+      - path: Frameworks/QEMU/qemu-share      # produced by scripts/build-qemu-ios.sh
+        type: folder
+        optional: true
+    dependencies:
+      - package: ZIPFoundation
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.DroidBox
+        INFOPLIST_FILE: Config/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Config/DroidBox.entitlements
+        SWIFT_OBJC_BRIDGING_HEADER: DroidBox/DroidBox-Bridging-Header.h
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/QEMUBridge/include"
+        OTHER_LDFLAGS: "-ldl"
+        # Metal + MetalKit are linked automatically via @import / framework autolink
+    postCompileScripts:
+      - name: Embed QEMU frameworks
+        script: 'bash "$SRCROOT/scripts/embed-qemu.sh"'
+        basedOnDependencyAnalysis: false
+  DroidBoxTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: DroidBox
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/DroidBox.app/DroidBox"
+        BUNDLE_LOADER: "$(TEST_HOST)"

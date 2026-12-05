@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Required: a debugger (Xcode, StikDebug, AltJIT, SideJITServer…) can only attach to a process that has this.
+       Development-signed builds get it; distribution-signed builds do not. -->
+  <key>get-task-allow</key><true/>
+  <!-- Raises the jetsam limit. Needs a provisioning profile that grants it; free-account sideloading may strip it. -->
+  <key>com.apple.developer.kernel.increased-memory-limit</key><true/>
+  <!-- Lets QEMU reserve its large virtual-address regions (guest RAM + TCG code buffer). Same caveat. -->
+  <key>com.apple.developer.kernel.extended-virtual-addressing</key><true/>
+</dict>
+</plist>

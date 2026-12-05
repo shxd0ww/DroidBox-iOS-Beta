@@ -1,0 +1,7 @@
+build/
+DroidBox.xcodeproj/
+Frameworks/QEMU/*.xcframework
+Frameworks/QEMU/qemu-share/
+Frameworks/QEMU/BUILD-INFO.txt
+*.ipa
+.DS_Store
