@@ -45,6 +45,53 @@ enum ImageRole: String, Codable, CaseIterable {
     }
 }
 
+/// Display devices, mirroring what UTM offers for a QEMU VM. All of them are PCI devices, so the same list works on
+/// the virt (arm64) and q35 (x86_64) machines. VirtIO GPU is UTM's default.
+enum DisplayDevice: String, Codable, CaseIterable, Identifiable {
+    case virtioGPU
+    case virtioVGA
+    case stdVGA
+    case cirrusVGA
+    case qxlVGA
+    case headless
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .virtioGPU: return "VirtIO GPU"
+        case .virtioVGA: return "VirtIO VGA"
+        case .stdVGA:    return "Standard VGA"
+        case .cirrusVGA: return "Cirrus VGA"
+        case .qxlVGA:    return "QXL VGA"
+        case .headless:  return "Headless (no display)"
+        }
+    }
+
+    var note: String {
+        switch self {
+        case .virtioGPU: return "UTM's default and the fastest with a guest driver (virtio_gpu). No VGA text mode, so the firmware screen stays blank."
+        case .virtioVGA: return "VGA-compatible and virtio-gpu in one device. Use this if VirtIO GPU never draws anything."
+        case .stdVGA:    return "Bochs VGA. Slowest, but every firmware and installer can drive it."
+        case .cirrusVGA: return "Legacy Cirrus. Only for installers that know nothing newer."
+        case .qxlVGA:    return "Needs a SPICE client to be useful; here it behaves like a plain VGA."
+        case .headless:  return "No display device. The VM boots with no screen."
+        }
+    }
+
+    /// The `-device` argument, or nil for headless.
+    func deviceArgument(width: Int, height: Int) -> String? {
+        switch self {
+        case .virtioGPU: return "virtio-gpu-pci,xres=\(width),yres=\(height)"
+        case .virtioVGA: return "virtio-vga,xres=\(width),yres=\(height)"
+        case .stdVGA:    return "VGA,xres=\(width),yres=\(height)"
+        case .cirrusVGA: return "cirrus-vga,xres=\(width),yres=\(height)"
+        case .qxlVGA:    return "qxl-vga,xres=\(width),yres=\(height)"
+        case .headless:  return nil
+        }
+    }
+}
+
 /// UTM's iOS QEMU is configured with --disable-coreaudio (UTM forwards audio over SPICE, which DroidBox doesn't have),
 /// so the only backend that exists is the null one. The virtio-sound device is still present in the guest.
 enum AudioMode: String, Codable, CaseIterable, Identifiable {

@@ -24,6 +24,11 @@ struct VMSettingsView: View {
                     if let r = resolutions.first(where: { "\($0.1)x\($0.2)" == v }) { var c = config; c.width = r.1; c.height = r.2; update(c) }
                 })) { ForEach(resolutions, id: \.0) { Text($0.0).tag("\($0.1)x\($0.2)") } }
                 Text("Higher resolutions cost a lot of emulation time and memory.").font(.caption).foregroundColor(.secondary)
+                Picker("Device", selection: bind(\.display)) {
+                    ForEach(DisplayDevice.allCases) { Text($0.label).tag($0) }
+                }
+                Text(config.display.note).font(.caption).foregroundColor(.secondary)
+                Text("Changing the device takes effect on the next boot.").font(.caption2).foregroundColor(.secondary)
             }
             Section(header: Text("Emulation"), footer: Text(config.profile == .x86_64Q35 ? "x86 guests assume stronger memory ordering than ARM hosts provide. Multi-threaded TCG is on by default for speed; if the guest hangs or misbehaves randomly, turn it off." : "")) {
                 Toggle("Multi-threaded TCG", isOn: bind(\.multiThreadedTCG))

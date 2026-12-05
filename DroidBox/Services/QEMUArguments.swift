@@ -78,10 +78,7 @@ enum QEMUArguments {
         }
 
         // ---- display / input / net / sound ---------------------------------------------------------------------------
-        switch c.profile {
-        case .aarch64Virt: add("-device", "virtio-gpu-pci,xres=\(c.width),yres=\(c.height)")
-        case .x86_64Q35:   add("-device", "virtio-vga,xres=\(c.width),yres=\(c.height)")
-        }
+        if let display = c.display.deviceArgument(width: c.width, height: c.height) { add("-device", display) }
         add("-device", "virtio-multitouch-pci")         // upstream since QEMU 8.1; DroidBox sends BEGIN/UPDATE/END per finger
         add("-device", "virtio-keyboard-pci")
         add("-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0,romfile=")

@@ -35,6 +35,7 @@ struct VMConfig: Codable, Identifiable, Equatable {
     var cmdline: String
     var multiThreadedTCG = true
     var audio: AudioMode = .silent
+    var display: DisplayDevice = .virtioGPU
     var snapshots: [SnapshotInfo] = []
     var created = Date()
     var lastRun: Date?
@@ -44,6 +45,35 @@ struct VMConfig: Codable, Identifiable, Equatable {
     var kernel: FileRef? { files.first { $0.role == .kernel } }
     var ramdisk: FileRef? { files.first { $0.role == .ramdisk } }
     var hasISO: Bool { files.contains { $0.role == .iso } }
+
+    /// Decoded by hand so a config written by an older build (no `display`, no `audio`, …) still loads instead of
+    /// being dropped by the library. It lives in an extension so the memberwise initialiser survives.
+    enum CodingKeys: String, CodingKey {
+        case id, name, profile, ramMB, cores, width, height, files, cmdline
+        case multiThreadedTCG, audio, display, snapshots, created, lastRun, compatibilityNotes
+    }
+}
+
+extension VMConfig {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Android VM"
+        profile = try c.decodeIfPresent(MachineProfile.self, forKey: .profile) ?? .x86_64Q35
+        ramMB = try c.decodeIfPresent(Int.self, forKey: .ramMB) ?? profile.defaultRAMMB
+        cores = try c.decodeIfPresent(Int.self, forKey: .cores) ?? profile.defaultCores
+        width = try c.decodeIfPresent(Int.self, forKey: .width) ?? profile.defaultResolution.width
+        height = try c.decodeIfPresent(Int.self, forKey: .height) ?? profile.defaultResolution.height
+        files = try c.decodeIfPresent([FileRef].self, forKey: .files) ?? []
+        cmdline = try c.decodeIfPresent(String.self, forKey: .cmdline) ?? ""
+        multiThreadedTCG = try c.decodeIfPresent(Bool.self, forKey: .multiThreadedTCG) ?? true
+        audio = try c.decodeIfPresent(AudioMode.self, forKey: .audio) ?? .silent
+        display = try c.decodeIfPresent(DisplayDevice.self, forKey: .display) ?? .virtioGPU
+        snapshots = try c.decodeIfPresent([SnapshotInfo].self, forKey: .snapshots) ?? []
+        created = try c.decodeIfPresent(Date.self, forKey: .created) ?? Date()
+        lastRun = try c.decodeIfPresent(Date.self, forKey: .lastRun)
+        compatibilityNotes = try c.decodeIfPresent([String].self, forKey: .compatibilityNotes) ?? []
+    }
 }
 
 /// Session marker used to report an unexpected exit (QEMU calls exit() on fatal errors, which ends the app).
