@@ -165,3 +165,6 @@ QEMU and UTM's dependencies are GPL/LGPL. Distributing a DroidBox IPA means offe
 
 Push this folder to a GitHub repo, open the Actions tab, run **DroidBox build**, then download the artifacts from the run page
 (`app-build-log` / `qemu-build-logs` if something failed). macOS runner minutes count heavily against free quotas.
+
+From a terminal, `scripts/build-ipa-on-github.sh <owner/repo> [--with-qemu]` does the same thing end to end: pushes, runs the
+workflow, waits and downloads the `.ipa` into `build/ipa-artifact/`. It never creates the repository for you.
