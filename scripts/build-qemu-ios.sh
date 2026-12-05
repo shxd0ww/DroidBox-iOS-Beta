@@ -145,6 +145,10 @@ if not full_deps:
         "        build $USB_SRC\n"
         "        meson_build $USBREDIR_SRC\n"
         "    fi\n", "")
+    # gstreamer is not built, but UTM's last step still deletes its plugins and dies on the missing directory
+    sub('    find "$SYSROOT_DIR/lib/gstreamer-1.0" -name \'*.dylib\' -exec rm \\{\\} \\;',
+        '    if [ -d "$SYSROOT_DIR/lib/gstreamer-1.0" ]; then '
+        'find "$SYSROOT_DIR/lib/gstreamer-1.0" -name \'*.dylib\' -exec rm \\{\\} \\;; fi')
 
 # only the QEMU targets we need (UTM builds every softmmu target, and its TCI flags add their own list)
 s = re.sub(r"--target-list=\S+ ", "", s)
