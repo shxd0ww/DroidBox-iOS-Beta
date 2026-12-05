@@ -9,8 +9,9 @@
  *   - droidbox_request_powerdown()/droidbox_request_quit()
  *
  * Written against UTM's QEMU 10.0.2 tree (qemu-10.0.2-utm). The display/input API usage was checked by compiling this
- * file inside that source tree (Linux host, x86_64-softmmu): it builds with no warnings. It has not been built for iOS
- * or run on a device. Other QEMU versions will likely need header/signature changes (docs/QEMU-INTEGRATION.md).
+ * file inside that source tree (Linux host, x86_64-softmmu): it builds with no warnings. It is also built into the
+ * iOS dylibs and runs on device. Other QEMU versions will likely need header/signature changes
+ * (docs/QEMU-INTEGRATION.md).
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -85,9 +86,17 @@ static struct {
     void             *ctx;
     DisplayChangeListener dcl;
     bool              registered;
+    int               refreshes;    /* db_refresh() calls: proves the QEMU main loop is turning over */
+    int               surfaces;     /* db_gfx_switch() calls: proves the guest programmed the video device */
+    int               con_w, con_h;
+    int64_t           last_frame_ms;
 } G = { .mu = PTHREAD_MUTEX_INITIALIZER };
 
 static struct touch_slot touch_slots[INPUT_EVENT_SLOTS_MAX];
+
+/* Declared here so the exported wrappers further down can use them. */
+DB_EXPORT void droidbox_pump(void);
+DB_EXPORT int  droidbox_display_stats(int *refreshes, int *surfaces, int *w, int *h);
 
 void droidbox_set_frame_callback(droidbox_frame_cb cb, void *ctx) { G.cb = cb; G.ctx = ctx; }
 
@@ -109,6 +118,7 @@ static void db_blit(DisplaySurface *s, int x, int y, int w, int h)
 static void db_notify(void)
 {
     droidbox_frame_cb cb = G.cb;
+    G.last_frame_ms = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
     if (cb) { cb(G.ctx); }
 }
 
@@ -121,6 +131,7 @@ static void db_gfx_switch(DisplayChangeListener *dcl, DisplaySurface *s)
     G.buf = calloc((size_t)h, (size_t)G.stride);
     db_blit(s, 0, 0, w, h);
     pthread_mutex_unlock(&G.mu);
+    G.surfaces++; G.con_w = w; G.con_h = h;
     fprintf(stderr, "droidbox: console surface %dx%d\n", w, h);
     db_notify();
 }
@@ -142,6 +153,7 @@ static void db_refresh(DisplayChangeListener *dcl)
 
     graphic_hw_update(dcl->con);
     refreshes++;
+    G.refreshes = refreshes;
     int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
     if (now - last_report >= 5000) {
         last_report = now;
@@ -247,3 +259,27 @@ int droidbox_key(const char *name, int down)
 
 void droidbox_request_powerdown(void) { DB_LOCK(); qemu_system_powerdown_request(); DB_UNLOCK(); }
 void droidbox_request_quit(void)      { DB_LOCK(); qemu_system_shutdown_request(SHUTDOWN_CAUSE_HOST_QMP_QUIT); DB_UNLOCK(); }
+
+/* Force one display refresh from the app's side. QEMU normally refreshes from a GUI timer in its main loop; if that
+ * timer never runs (or the loop is parked in poll), nothing is ever drawn and the console keeps showing QEMU's
+ * initial placeholder. Taking the BQL here is what every other entry point does, so this is safe to call from the
+ * app's display thread, and it does nothing while frames are already arriving. */
+DB_EXPORT void droidbox_pump(void)
+{
+    if (!G.registered || !G.dcl.con) { return; }
+    if (qemu_clock_get_ms(QEMU_CLOCK_REALTIME) - G.last_frame_ms < 100) { return; }
+    bql_lock();
+    graphic_hw_update(G.dcl.con);
+    bql_unlock();
+}
+
+/* Plain counters for the boot overlay: "the main loop is turning over" and "the guest has programmed a mode" are
+ * different facts, and the app shows both instead of guessing from a blank screen. */
+DB_EXPORT int droidbox_display_stats(int *refreshes, int *surfaces, int *w, int *h)
+{
+    if (refreshes) { *refreshes = G.refreshes; }
+    if (surfaces)  { *surfaces  = G.surfaces; }
+    if (w)         { *w         = G.con_w; }
+    if (h)         { *h         = G.con_h; }
+    return G.registered ? 1 : 0;
+}

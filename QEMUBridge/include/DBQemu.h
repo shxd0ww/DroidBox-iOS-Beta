@@ -47,6 +47,11 @@ void db_fb_unlock(void);
 
 /// Multitouch: type 0=begin 1=update 2=end 3=cancel. x/y are guest framebuffer pixels.
 void db_touch(int type, int slot, int tracking_id, int x, int y);
+/// Ask QEMU to redraw the guest display now. No-op while frames are already arriving. Safe to call at display rate.
+void db_pump(void);
+/// Counters for the boot overlay. Returns 1 when the display listener is registered.
+int  db_display_stats(int *refreshes, int *surfaces, int *w, int *h);
+
 /// Press/release a key by QEMU QKeyCode name ("a", "ret", "ac_back"…). Returns 0 on success, -1 if the name is unknown.
 int  db_key(const char *qcode_name, int down);
 

@@ -17,6 +17,8 @@ static int  (*p_fb_lock)(db_fb_info *, const uint8_t **);
 static void (*p_fb_unlock)(void);
 static void (*p_touch)(int, int, int, int, int);
 static int  (*p_key)(const char *, int);
+static void (*p_pump)(void);
+static int  (*p_stats)(int *, int *, int *, int *);
 
 #define RESOLVE(var, name) do { *(void **)&(var) = dlsym(g_lib, name); \
     if (!(var)) { if (err) snprintf(err, errlen, "missing symbol %s in %s", name, path); dlclose(g_lib); g_lib = NULL; return -1; } } while (0)
@@ -40,6 +42,9 @@ int db_load(const char *path, char *err, size_t errlen)
     RESOLVE(p_fb_unlock, "droidbox_fb_unlock");
     RESOLVE(p_touch,     "droidbox_touch");
     RESOLVE(p_key,       "droidbox_key");
+    /* Optional: a dylib built before the display pump existed simply has no pump. */
+    p_pump  = dlsym(g_lib, "droidbox_pump");
+    p_stats = dlsym(g_lib, "droidbox_display_stats");
     pthread_mutex_unlock(&g_mu);
     return 0;
 }
@@ -67,3 +72,5 @@ int  db_fb_lock(db_fb_info *i, const uint8_t **px) { return p_fb_lock ? p_fb_loc
 void db_fb_unlock(void)                      { if (p_fb_unlock) p_fb_unlock(); }
 void db_touch(int t, int s, int id, int x, int y) { if (p_touch) p_touch(t, s, id, x, y); }
 int  db_key(const char *n, int d)            { return p_key ? p_key(n, d) : -1; }
+void db_pump(void)                           { if (p_pump) { p_pump(); } }
+int  db_display_stats(int *r, int *s, int *w, int *h) { return p_stats ? p_stats(r, s, w, h) : 0; }

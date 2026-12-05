@@ -23,6 +23,23 @@ final class VMRunner: ObservableObject {
     @Published private(set) var guestSize = CGSize.zero
     @Published var memoryWarningSeen = false
     @Published var lastError: String?
+    @Published private(set) var displayStats = DisplayStats()
+
+    /// What QEMU says about its own display, so a blank screen comes with a reason instead of a guess.
+    struct DisplayStats: Equatable {
+        var registered = false
+        var refreshes = 0        // main loop display refreshes: non-zero means QEMU is turning over
+        var surfaces = 0         // console mode changes: more than one means the guest programmed a video mode
+        var width = 0
+        var height = 0
+
+        var verdict: String {
+            if !registered { return "QEMU has not registered a display listener." }
+            if refreshes == 0 { return "QEMU's main loop is not refreshing the display." }
+            if surfaces <= 1 { return "QEMU is refreshing, but the guest has not programmed the video device yet." }
+            return "The guest is drawing (\(width)×\(height))."
+        }
+    }
 
     private(set) var config: VMConfig
     private let store: LibraryStore
@@ -33,6 +50,8 @@ final class VMRunner: ObservableObject {
     private var gotFrame = false
     private var frameLock = NSLock()
     private var framePending = false
+    private let pumpQueue = DispatchQueue(label: "droidbox.display-pump", qos: .userInteractive)
+    private var pumpTimer: DispatchSourceTimer?
     /// Set by the Metal view; called on the main thread, coalesced to at most one pending call.
     var onFrame: (() -> Void)?
 
@@ -143,6 +162,7 @@ final class VMRunner: ObservableObject {
         t.qualityOfService = .userInteractive
         qemuThread = t
         t.start()
+        startPump()
 
         // 5. Control channel (real connection or an honest failure).
         connectQMP(port: port, attempts: 60)
@@ -195,6 +215,29 @@ final class VMRunner: ObservableObject {
         }
     }
 
+    // MARK: display pump
+    /// QEMU normally refreshes the console from a timer in its main loop. When that timer never runs (or the loop is
+    /// parked in poll) the app keeps showing QEMU's initial placeholder forever, so ask for a refresh from here as
+    /// well. The call is a no-op while frames are already arriving, and it also collects the counters the boot
+    /// overlay shows.
+    private func startPump() {
+        stopPump()
+        let t = DispatchSource.makeTimerSource(queue: pumpQueue)
+        t.schedule(deadline: .now() + 0.3, repeating: 1.0 / 30.0)
+        t.setEventHandler { [weak self] in
+            guard let self = self, self.stage.isActive else { return }
+            db_pump()
+            var r: Int32 = 0, s: Int32 = 0, w: Int32 = 0, h: Int32 = 0
+            let registered = db_display_stats(&r, &s, &w, &h) != 0
+            let stats = DisplayStats(registered: registered, refreshes: Int(r), surfaces: Int(s), width: Int(w), height: Int(h))
+            DispatchQueue.main.async { if self.displayStats != stats { self.displayStats = stats } }
+        }
+        t.resume()
+        pumpTimer = t
+    }
+
+    private func stopPump() { pumpTimer?.cancel(); pumpTimer = nil }
+
     // MARK: callbacks from QEMU
     fileprivate func frameArrived() {
         frameLock.lock(); let schedule = !framePending; framePending = true; frameLock.unlock()
@@ -210,6 +253,7 @@ final class VMRunner: ObservableObject {
     }
 
     private func qemuExited(code: Int32) {
+        stopPump()
         qmp?.close(); qmp = nil
         scope.closeAll()
         db_unload()

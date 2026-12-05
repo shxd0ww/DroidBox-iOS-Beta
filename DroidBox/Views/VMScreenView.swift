@@ -25,6 +25,9 @@ struct VMScreenView: View {
             VStack(spacing: 6) {
                 if runner.engine == .tci, runner.stage.isActive { banner("Running on the slow interpreter (no JIT).", .orange) }
                 if runner.memoryWarningSeen { banner("iOS sent a memory warning. Lower RAM or close other apps if the app gets killed.", .red) }
+                if runner.stage == .running, runner.displayStats.surfaces <= 1 {
+                    banner(runner.displayStats.verdict + " (\(runner.displayStats.refreshes) refreshes)", .yellow)
+                }
                 if let t = toast { banner(t, .blue) }
                 Spacer()
                 if barVisible && runner.stage == .running { navBar }

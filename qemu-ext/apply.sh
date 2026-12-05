@@ -17,7 +17,8 @@ if [ -f "$SYMS" ] && ! grep -q "droidbox_qemu_run" "$SYMS"; then
 import sys
 path = sys.argv[1]
 syms = ["droidbox_qemu_run", "droidbox_qemu_fatal", "droidbox_set_frame_callback", "droidbox_fb_lock",
-        "droidbox_fb_unlock", "droidbox_touch", "droidbox_key", "droidbox_request_powerdown", "droidbox_request_quit"]
+        "droidbox_fb_unlock", "droidbox_touch", "droidbox_key", "droidbox_request_powerdown", "droidbox_request_quit",
+        "droidbox_pump", "droidbox_display_stats"]
 text = open(path).read()
 end = text.rindex("};")
 text = text[:end] + "".join("  %s;\n" % s for s in syms) + text[end:]
