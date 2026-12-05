@@ -90,6 +90,7 @@ Requirements: macOS, full Xcode (iOS 17+ SDK or newer), `brew install xcodegen m
 ```sh
 # 1. QEMU for iOS (UTM's tree + qemu-ext), packaged as xcframeworks + firmware. Long. Expect to debug it.
 scripts/build-qemu-ios.sh                      # --engines "jit tci" --targets "aarch64 x86_64"
+                                               # --full-deps --gpu --spice rebuild UTM's complete library set
 
 # 2. Xcode project
 xcodegen generate
@@ -161,7 +162,9 @@ QEMU and UTM's dependencies are GPL/LGPL. Distributing a DroidBox IPA means offe
 
 * **app** (always): unsigned `DroidBox-app-only-ipa`. No QEMU inside; Boot reports the missing library.
 * **qemu** (tick *with_qemu*): builds QEMU for iOS with UTM's build system, uploads `qemu-xcframeworks`, then builds
-  `DroidBox-with-qemu-ipa`. Pick the engines (`jit`, `tci`, or both) and targets. This takes hours; `jit` alone is the quickest.
+  `DroidBox-with-qemu-ipa`. Pick the engines (`jit`, `tci`, or both) and targets. Only the libraries QEMU itself needs are
+  built (glib, pixman, libslirp, libffi, gettext, iconv) and UTM's GPU/SPICE/USB/audio stacks are skipped, because DroidBox
+  draws the framebuffer itself and uses `-display none`: roughly 45–60 minutes for one engine instead of several hours.
 
 Push this folder to a GitHub repo, open the Actions tab, run **DroidBox build**, then download the artifacts from the run page
 (`app-build-log` / `qemu-build-logs` if something failed). macOS runner minutes count heavily against free quotas.

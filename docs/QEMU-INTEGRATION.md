@@ -24,11 +24,22 @@ into the QEMU **executable** only. The shared library exports `qemu_init`, `qemu
 
 ## How it was checked
 
-`droidbox.c` was compiled inside the real `qemu-10.0.2-utm` tree (tarball + UTM's patch + UTM's data files, configured for
-`x86_64-softmmu` on Linux): zero warnings, and it exports all eight symbols. That catches wrong header names, wrong types and
-wrong signatures. It does **not** prove the iOS build links, or that the display/input code behaves correctly at runtime.
-Two real bugs were found this way: the multitouch enum is `InputMultiTouchType` / `INPUT_MULTI_TOUCH_TYPE_*` (not
+`droidbox.c` was compiled inside the real `qemu-10.0.2-utm` tree (tarball + UTM's patch + UTM's data files) and then linked
+into the library UTM's iOS build actually produces (`--enable-shared-lib`, `x86_64-softmmu`, Linux): it links clean, and
+`nm -D` lists all eight `droidbox_*` symbols as global text with no undefined references.
+
+It was also run. `docs/verification/qemu_smoke.c` `dlopen`s that library, calls `droidbox_qemu_run()` with a real q35 machine
+(`-display none -vga std`, 256 MiB), and after a few seconds injects keys and touches, requests powerdown and quits. Measured
+result: the guest BIOS ran under TCG, the display listener mirrored a 720×400 framebuffer (generation 197, 15 849 non-zero
+bytes), `droidbox_key("ret")` returned 0, an unknown key returned −1, touch begin/update/end were accepted, and
+`droidbox_qemu_run()` **returned 0 instead of exiting**. That covers init → main loop → cleanup, the framebuffer mirror, key
+and touch injection, and both shutdown requests.
+
+Two bugs were found earlier this way: the multitouch enum is `InputMultiTouchType` / `INPUT_MULTI_TOUCH_TYPE_*` (not
 `…Multitouch…`), and `qemu_default_main` is not exported.
+
+What this still does not prove: that the same code cross-compiles for arm64 iOS and behaves the same there (JIT, Metal
+texture upload, touch gestures) — that needs a Mac.
 
 ## Audio
 

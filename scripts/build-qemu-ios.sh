@@ -3,18 +3,28 @@
 # Builds QEMU for iOS (arm64, TCG only) and packages it as xcframeworks for DroidBox.
 #
 #   scripts/build-qemu-ios.sh [--utm-ref v4.7.5] [--engines "jit tci"] [--targets "aarch64 x86_64"] [--work DIR]
+#                             [--full-deps] [--gpu] [--spice]
 #
 # How it works (this follows UTM's own CI, read from the UTM v4.7.5 tree):
-#   1. clone UTM at the given tag (its scripts/build_dependencies.sh cross-builds ~40 libraries + QEMU for iOS)
+#   1. clone UTM at the given tag (its scripts/build_dependencies.sh cross-builds the libraries + QEMU for iOS)
 #   2. download QEMU exactly as UTM's script does (tarball + UTM's patch + UTM's data files), then add DroidBox's
 #      display/input file (qemu-ext/) to it
 #   3. run UTM's script on a patched COPY with: only the targets we need, Hypervisor.framework support turned off
-#      (DroidBox is TCG-only), and UTM's private-Hypervisor sub-build skipped
+#      (DroidBox is TCG-only), and by default only the libraries QEMU itself needs
 #   4. UTM's script already turns every dylib into <sysroot>/Frameworks/*.framework; we rename the two QEMU frameworks to
 #      DBQemu-<target>-<engine>, wrap everything in xcframeworks, and copy the firmware files QEMU needs at runtime
 #
-# STATUS: the QEMU-side C file was compiled inside the real QEMU 10.0.2-utm tree (Linux). This script itself has not been run
-# on a Mac. If a step fails, the log names the step; UTM's .github/workflows/build.yml is the reference.
+# What is left out by default, and why that is safe:
+#   * GPU stack (ANGLE + epoxy + virglrenderer): DroidBox draws the guest framebuffer itself with Metal, and its QEMU
+#     command line has no -display and no virgl device. Skipping it also drops UTM's depot_tools dependency.
+#   * SPICE client (spice-gtk, libsoup, phodav, json-glib): that is UTM's remote-viewer UI, not part of QEMU.
+#   * audio, USB redirection, TPM, TLS, PNG/JPEG: QEMU's configure disables a feature when its library is absent, and
+#     DroidBox's command line uses -audiodev none, no USB devices, no TPM and no TLS.
+#   * private Hypervisor.framework: DroidBox runs TCG only.
+# Use --full-deps / --gpu / --spice to build UTM's complete set instead.
+#
+# STATUS: qemu-ext/ui/droidbox.c is compiled and linked into a real qemu-10.0.2-utm shared library (Linux,
+# x86_64-softmmu) and its symbols are exported (see docs/VERIFICATION.md). This script itself has not been run on a Mac.
 #
 # QEMU is GPL-2.0-or-later. If you distribute the resulting app you must offer the corresponding source, including
 # qemu-ext/ and the commits recorded in Frameworks/QEMU/BUILD-INFO.txt.
@@ -22,18 +32,24 @@ set -euo pipefail
 
 UTM_REPO="https://github.com/utmapp/UTM"
 UTM_REF="v4.7.5"
-ENGINES="jit tci"                      # jit = TCG JIT (needs a debugger at runtime); tci = threaded interpreter (no JIT needed)
+ENGINES="jit"                          # jit = TCG JIT (needs a debugger at runtime); tci = threaded interpreter (no JIT)
 TARGETS="aarch64 x86_64"
 ARCH="arm64"
+FULL_DEPS=0
+WITH_GPU=0
+WITH_SPICE=0
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$HERE/build/qemu"
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --utm-ref) UTM_REF="$2"; shift 2;;
-    --engines) ENGINES="$2"; shift 2;;
-    --targets) TARGETS="$2"; shift 2;;
-    --work)    WORK="$2"; shift 2;;
+    --utm-ref)   UTM_REF="$2"; shift 2;;
+    --engines)   ENGINES="$2"; shift 2;;
+    --targets)   TARGETS="$2"; shift 2;;
+    --work)      WORK="$2"; shift 2;;
+    --full-deps) FULL_DEPS=1; shift;;
+    --gpu)       WITH_GPU=1; FULL_DEPS=1; shift;;
+    --spice)     WITH_SPICE=1; FULL_DEPS=1; shift;;
     *) echo "unknown option $1"; exit 2;;
   esac
 done
@@ -47,6 +63,7 @@ for t in xcodebuild xcrun git python3 curl patch tar otool install_name_tool cod
 done
 # macOS ships bison 2.x; UTM needs a current one first in PATH
 bison --version | head -1 | grep -Eq ' ([3-9]|[1-9][0-9])\.' || die "bison is too old. brew install bison and put \$(brew --prefix bison)/bin first in PATH."
+python3 -c 'import six, pyparsing' 2>/dev/null || die "python modules missing: pip3 install --user six pyparsing setuptools"
 xcrun --sdk iphoneos --show-sdk-path >/dev/null || die "iOS SDK not found (install full Xcode, not just the Command Line Tools)."
 
 TARGET_LIST=""
@@ -75,21 +92,70 @@ bash "$HERE/qemu-ext/apply.sh" "$QEMU_DIR"
 
 # ---- a patched COPY of UTM's build script (must live next to the original: it locates patches/ relative to itself) -------
 step "patching a copy of UTM's build script"
-python3 - "$TARGET_LIST" <<'PY'
+python3 - "$TARGET_LIST" "$FULL_DEPS" "$WITH_GPU" "$WITH_SPICE" <<'PY'
 import re, sys
-targets = sys.argv[1]
-p = "scripts/build_dependencies.sh"
-s = open(p).read()
-# DroidBox is TCG-only: no Hypervisor.framework, and skip UTM's private-Hypervisor sub-build
-s = s.replace('HVF_FLAGS="--enable-hvf-private"', 'HVF_FLAGS="--disable-hvf"')
-s = s.replace("        build_hypervisor\n    fi", "        :\n    fi")
-# build only the QEMU targets we need (UTM's default builds many more) — drop UTM's own list first
+targets, full_deps, with_gpu, with_spice = sys.argv[1], sys.argv[2] == "1", sys.argv[3] == "1", sys.argv[4] == "1"
+path = "scripts/build_dependencies.sh"
+s = open(path).read()
+
+def sub(old, new):
+    global s
+    if old not in s:
+        sys.exit("failed to patch UTM's build script, its layout changed. Missing:\n" + old)
+    s = s.replace(old, new, 1)
+
+# TCG only: no Hypervisor.framework, no private-Hypervisor sub-build
+sub('HVF_FLAGS="--enable-hvf-private"', 'HVF_FLAGS="--disable-hvf"')
+sub("        build_hypervisor\n    fi", "        :\n    fi")
+
+if not with_gpu:
+    sub("    # GPU support\n"
+        "    build_angle\n"
+        "    meson_build $EPOXY_REPO -Dtests=false -Dglx=no -Degl=yes\n"
+        "    meson_build $VIRGLRENDERER_REPO -Dtests=false -Dcheck-gl-errors=false\n", "")
+    # don't even fetch them: WebKit/ANGLE is the largest clone of the whole build
+    sub('    clone $WEBKIT_REPO $WEBKIT_COMMIT "$WEBKIT_SUBDIRS"\n'
+        "    clone $EPOXY_REPO $EPOXY_COMMIT\n"
+        "    clone $VIRGLRENDERER_REPO $VIRGLRENDERER_COMMIT\n", "")
+sub("    clone $HYPERVISOR_REPO $HYPERVISOR_COMMIT\n", "")
+if not with_spice:
+    sub("build_spice_client\n", ":\n")
+
+if not full_deps:
+    for line in (
+        "    build $PNG_SRC\n",
+        "    build $JPEG_TURBO_SRC\n",
+        "    build $GPG_ERROR_SRC\n",
+        "    build $GCRYPT_SRC\n",
+        "    build_openssl $OPENSSL_SRC\n",
+        "    build $TPMS_SRC --disable-shared\n",
+        "    build $SWTPM_SRC --enable-shared-lib\n",
+        "    build $OPUS_SRC\n",
+        '    ZSTD_BASENAME="$(basename $ZSTD_SRC)"\n',
+        '    meson_build "$BUILD_DIR/${ZSTD_BASENAME%.tar.*}/build/meson"\n',
+        "    meson_build $GST_SRC -Dtests=disabled -Ddefault_library=both -Dregistry=false\n",
+        "    meson_build $GST_BASE_SRC -Dtests=disabled -Ddefault_library=both -Dgl=disabled\n",
+        "    meson_build $GST_GOOD_SRC -Dtests=disabled -Ddefault_library=both\n",
+        "    meson_build $SPICE_PROTOCOL_SRC\n",
+        "    meson_build $SPICE_SERVER_SRC -Dlz4=false -Dsasl=false\n",
+    ):
+        sub(line, "")
+    sub("    # USB support\n"
+        '    if [ -z "$SKIP_USB_BUILD" ]; then\n'
+        "        build $USB_SRC\n"
+        "        meson_build $USBREDIR_SRC\n"
+        "    fi\n", "")
+
+# only the QEMU targets we need (UTM builds every softmmu target, and its TCI flags add their own list)
 s = re.sub(r"--target-list=\S+ ", "", s)
-s = s.replace("--disable-debug-info --enable-shared-lib", f"--disable-debug-info --target-list={targets} --enable-shared-lib", 1)
+sub("--disable-debug-info --enable-shared-lib",
+    f"--disable-debug-info --target-list={targets} --enable-shared-lib")
+
 open("scripts/build_dependencies_droidbox.sh", "w").write(s)
 PY
 grep -q "target-list=$TARGET_LIST" scripts/build_dependencies_droidbox.sh || die "failed to patch UTM's build script (its layout changed?)"
-grep -q 'HVF_FLAGS="--disable-hvf"' scripts/build_dependencies_droidbox.sh || die "failed to disable HVF in UTM's build script"
+if grep -q -- '--enable-hvf-private' scripts/build_dependencies_droidbox.sh; then die "Hypervisor.framework is still enabled in the patched script"; fi
+if [ "$FULL_DEPS" = 0 ] && grep -qx "    build_angle" scripts/build_dependencies_droidbox.sh; then die "GPU stack is still built in the patched script"; fi
 chmod +x scripts/build_dependencies_droidbox.sh
 
 # ---- build each engine -------------------------------------------------------------------------------------------------
@@ -132,6 +198,22 @@ for fw in "$PRIMARY_SYSROOT"/Frameworks/*.framework; do
   rm -rf "$STAGE/$(basename "$fw")"; cp -R "$fw" "$STAGE/"
 done
 
+# Every dylib dependency of the QEMU frameworks must be a framework we ship (or a system library); anything else would
+# fail to resolve on the device.
+step "checking that every dependency is shipped"
+for fw in "$STAGE"/DBQemu-*.framework; do
+  for dep in $(otool -L "$fw/$(basename "$fw" .framework)" | tail -n +2 | awk '{print $1}'); do
+    case "$dep" in
+      @rpath/*.framework/*)
+        name="$(basename "$(dirname "$dep")" .framework)"
+        [ -d "$STAGE/$name.framework" ] || die "$(basename "$fw") needs $name.framework, which was not built"
+        ;;
+      /usr/lib/*|/System/Library/*) ;;
+      *) die "$(basename "$fw") depends on $dep, which is not a framework (it would not resolve on device)" ;;
+    esac
+  done
+done
+
 # ---- xcframeworks (one per framework; the app's Embed phase copies the ios-arm64 slice of each) -------------------------
 step "creating xcframeworks"
 rm -rf "$OUT"/*.xcframework
@@ -156,7 +238,12 @@ UTM ref:      $UTM_REF ($UTM_COMMIT)
 QEMU source:  $QEMU_SRC
 engines:      $ENGINES
 targets:      $TARGETS
+deps:         $([ "$FULL_DEPS" = 1 ] && echo "UTM full set" || echo "QEMU only: glib, pixman, libslirp, libffi, gettext, iconv")
+gpu stack:    $([ "$WITH_GPU" = 1 ] && echo yes || echo no)
+spice client: $([ "$WITH_SPICE" = 1 ] && echo yes || echo no)
 note:         GPL source offer must cover these plus DroidBox/qemu-ext
 INFO
 echo; echo "==> done. xcframeworks in $OUT"
 ls "$OUT"
+echo
+echo "next: bash scripts/make-ipa.sh  (builds DroidBox.ipa with QEMU inside)"
