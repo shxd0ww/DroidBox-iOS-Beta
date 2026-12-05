@@ -56,6 +56,8 @@ done
 
 die() { echo "error: $*" >&2; exit 1; }
 step() { echo; echo "==> $*"; }
+# PlistBuddy Set fails when the key is absent, and UTM's framework plists do not always carry these keys.
+plist_set() { /usr/libexec/PlistBuddy -c "Set $2 $3" "$1" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add $2 string $3" "$1" >/dev/null; }
 
 [ "$(uname)" = "Darwin" ] || die "iOS builds need macOS."
 for t in xcodebuild xcrun git python3 curl patch tar otool install_name_tool codesign bunzip2 meson ninja pkg-config nasm; do
@@ -188,8 +190,9 @@ for engine in $ENGINES; do
     rm -rf "$STAGE/$NEW.framework"; cp -R "$SRC_FW" "$STAGE/$NEW.framework"
     mv "$STAGE/$NEW.framework/qemu-$t-softmmu" "$STAGE/$NEW.framework/$NEW"
     install_name_tool -id "@rpath/$NEW.framework/$NEW" "$STAGE/$NEW.framework/$NEW"
-    /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable $NEW" -c "Set :CFBundleName $NEW" \
-        -c "Set :CFBundleIdentifier com.droidbox.qemu.$NEW" "$STAGE/$NEW.framework/Info.plist"
+    plist_set "$STAGE/$NEW.framework/Info.plist" :CFBundleExecutable "$NEW"
+    plist_set "$STAGE/$NEW.framework/Info.plist" :CFBundleName "$NEW"
+    plist_set "$STAGE/$NEW.framework/Info.plist" :CFBundleIdentifier "com.droidbox.qemu.$NEW"
     nm -gU "$STAGE/$NEW.framework/$NEW" | grep -q "_droidbox_qemu_run" \
       || die "$NEW does not export droidbox_qemu_run — qemu-ext was not compiled in (check ui/meson.build in $QEMU_DIR)"
   done
