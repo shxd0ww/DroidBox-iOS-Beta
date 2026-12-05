@@ -69,12 +69,16 @@ jobs:
         run: |
           brew uninstall cmake 2>/dev/null || true
           brew install xcodegen bison pkg-config gettext glib-utils libgpg-error nasm make meson
-          (pip3 install --user six pyparsing setuptools || pip3 install --user --break-system-packages six pyparsing setuptools)
+          # QEMU's configure builds a venv with mkvenv, which needs distlib; without it configure dies with
+          # "found no usable distlib". Homebrew's python is externally managed, hence the fallback flag.
+          (pip3 install --user six pyparsing setuptools distlib || pip3 install --user --break-system-packages six pyparsing setuptools distlib)
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
           rm -f /usr/local/lib/pkgconfig/*.pc || true
       - name: Build QEMU for iOS
-        run: bash scripts/build-qemu-ios.sh --engines "${{ inputs.engines }}" --targets "${{ inputs.targets }}" 2>&1 | tee qemu-build.log
+        run: |
+          set -o pipefail   # without this, a failing build script is masked by tee
+          bash scripts/build-qemu-ios.sh --engines "${{ inputs.engines }}" --targets "${{ inputs.targets }}" 2>&1 | tee qemu-build.log
       - uses: actions/upload-artifact@v4
         with:
           name: qemu-xcframeworks
