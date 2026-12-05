@@ -193,8 +193,13 @@ for engine in $ENGINES; do
     plist_set "$STAGE/$NEW.framework/Info.plist" :CFBundleExecutable "$NEW"
     plist_set "$STAGE/$NEW.framework/Info.plist" :CFBundleName "$NEW"
     plist_set "$STAGE/$NEW.framework/Info.plist" :CFBundleIdentifier "com.droidbox.qemu.$NEW"
-    nm -gU "$STAGE/$NEW.framework/$NEW" | grep -q "_droidbox_qemu_run" \
-      || die "$NEW does not export droidbox_qemu_run — qemu-ext was not compiled in (check ui/meson.build in $QEMU_DIR)"
+    if ! nm -gU "$STAGE/$NEW.framework/$NEW" | grep -q "_droidbox_qemu_run"; then
+      echo "--- symbol report for $NEW (goes into the build log) ---"
+      echo "external defined symbols: $(nm -gU "$STAGE/$NEW.framework/$NEW" 2>/dev/null | wc -l)"
+      echo "all droidbox symbols:"; nm "$STAGE/$NEW.framework/$NEW" 2>&1 | grep -i droidbox || echo "  (none)"
+      echo "sample of exported qemu symbols:"; nm -gU "$STAGE/$NEW.framework/$NEW" 2>/dev/null | grep -i " _qemu_init\| _qemu_run" | head -3
+      die "$NEW does not export droidbox_qemu_run — qemu-ext was not compiled in (check ui/meson.build in $QEMU_DIR)"
+    fi
   done
 done
 

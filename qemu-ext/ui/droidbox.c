@@ -35,15 +35,17 @@
 typedef void (*droidbox_frame_cb)(void *ctx);
 typedef struct { int width, height, stride; uint64_t generation; } droidbox_fb_info;
 
-/* Exported entry points (resolved by dlsym from QEMUBridge/DBQemu.c). */
-int  droidbox_qemu_run(int argc, char **argv);
-void droidbox_set_frame_callback(droidbox_frame_cb cb, void *ctx);
-int  droidbox_fb_lock(droidbox_fb_info *i, const uint8_t **px);
-void droidbox_fb_unlock(void);
-void droidbox_touch(int type, int slot, int tracking_id, int x, int y);
-int  droidbox_key(const char *name, int down);
-void droidbox_request_powerdown(void);
-void droidbox_request_quit(void);
+/* Exported entry points (resolved by dlsym from QEMUBridge/DBQemu.c). The attribute keeps them in the
+ * shared library even if the build compiles with hidden visibility or the linker garbage-collects sections. */
+#define DB_EXPORT __attribute__((visibility("default"), used))
+DB_EXPORT int  droidbox_qemu_run(int argc, char **argv);
+DB_EXPORT void droidbox_set_frame_callback(droidbox_frame_cb cb, void *ctx);
+DB_EXPORT int  droidbox_fb_lock(droidbox_fb_info *i, const uint8_t **px);
+DB_EXPORT void droidbox_fb_unlock(void);
+DB_EXPORT void droidbox_touch(int type, int slot, int tracking_id, int x, int y);
+DB_EXPORT int  droidbox_key(const char *name, int down);
+DB_EXPORT void droidbox_request_powerdown(void);
+DB_EXPORT void droidbox_request_quit(void);
 
 static struct {
     pthread_mutex_t   mu;
